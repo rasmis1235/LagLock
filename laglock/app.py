@@ -17,7 +17,7 @@ try:
 except ImportError:
     psutil = None
 
-from . import APP_NAME, AUTHOR, REPO_URL, __version__, firewall, games, updater
+from . import APP_NAME, AUTHOR, REPO_URL, __version__, boost, firewall, games, updater
 from .config import CONFIG_DIR, Config
 from .shaper import HAVE_WINDIVERT, Shaper
 
@@ -213,6 +213,96 @@ class RunningAppsDialog(tk.Toplevel):
         self.destroy()
 
 
+class BoostChoiceDialog(tk.Toplevel):
+    """Choose which services and apps Boost mode stops. Click a row to switch it on or off."""
+
+    ON, OFF = "☑", "☐"
+
+    def __init__(self, parent, choice):
+        super().__init__(parent)
+        self.title("Boost mode - what to stop")
+        self.transient(parent)
+        self.geometry("860x600")
+        self.minsize(600, 420)
+        self.result = None
+        choice = boost.resolve_choice(choice)
+
+        body = ttk.Frame(self, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, style="Muted.TLabel", wraplength=800, justify="left",
+                  text="Click a row to switch it on or off. Nothing is disabled or uninstalled: services are only "
+                       "stopped until Boost off (or a restart), and closed sync apps are reopened.").pack(anchor="w")
+
+        box = ttk.Frame(body)
+        box.pack(fill="both", expand=True, pady=8)
+        self.tv = ttk.Treeview(box, columns=("on", "why"), selectmode="none")
+        self.tv.heading("#0", text="What")
+        self.tv.heading("on", text="Stop")
+        self.tv.heading("why", text="Why it is safe")
+        self.tv.column("#0", width=300)
+        self.tv.column("on", width=50, stretch=False, anchor="center")
+        self.tv.column("why", width=440)
+        ys = ttk.Scrollbar(box, orient="vertical", command=self.tv.yview)
+        self.tv.configure(yscrollcommand=ys.set)
+        self.tv.pack(side="left", fill="both", expand=True)
+        ys.pack(side="left", fill="y")
+
+        def add(group, iid, label, why, on):
+            self.tv.insert(group, "end", iid=iid, text=label, values=(self.ON if on else self.OFF, why))
+
+        self.tv.insert("", "end", iid="g:svc", text="Windows services", open=True)
+        for name, label, why, _ in boost.SERVICES:
+            add("g:svc", "svc:" + name, f"{label}  ({name})", why, name in choice["services"])
+        self.tv.insert("", "end", iid="g:app", text="Background apps", open=True)
+        for name, label, why, _, _ in boost.APPS:
+            add("g:app", "app:" + name, f"{label}  ({name})", why, name in choice["apps"])
+        self.tv.insert("", "end", iid="g:pwr", text="Power", open=True)
+        add("g:pwr", "pwr", "High / Ultimate performance power plan",
+            "Previous plan comes back with Boost off", choice["power"])
+        self.tv.bind("<Button-1>", self._toggle)
+
+        ttk.Label(body, text="More programs to close (exe names, one per line, e.g. steamwebhelper.exe):",
+                  style="Muted.TLabel").pack(anchor="w")
+        self.extra = tk.Text(body, height=3, font=("Consolas", 10))
+        self.extra.pack(fill="x", pady=(2, 8))
+        self.extra.insert("1.0", "\n".join(choice["custom_apps"]))
+
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="Save", style="Accent.TButton", command=self._ok).pack(side="right", padx=6)
+        ttk.Button(buttons, text="Defaults", command=self._defaults).pack(side="left")
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.grab_set()
+
+    def _toggle(self, event):
+        iid = self.tv.identify_row(event.y)
+        if not iid or iid.startswith("g:"):
+            return
+        on = self.tv.set(iid, "on") == self.ON
+        self.tv.set(iid, "on", self.OFF if on else self.ON)
+
+    def _defaults(self):
+        d = boost.default_choice()
+        for iid in self.tv.get_children("g:svc"):
+            self.tv.set(iid, "on", self.ON if iid[4:] in d["services"] else self.OFF)
+        for iid in self.tv.get_children("g:app"):
+            self.tv.set(iid, "on", self.ON if iid[4:] in d["apps"] else self.OFF)
+        self.tv.set("pwr", "on", self.ON)
+
+    def _ok(self):
+        def chosen(group):
+            return [i[4:] for i in self.tv.get_children(group) if self.tv.set(i, "on") == self.ON]
+        custom = []
+        for line in self.extra.get("1.0", "end").splitlines():
+            name = os.path.basename(line.strip().strip('"')).lower()
+            if name:
+                custom.append(name if name.endswith(".exe") else name + ".exe")
+        self.result = {"services": chosen("g:svc"), "apps": chosen("g:app"),
+                       "custom_apps": list(dict.fromkeys(custom)), "power": self.tv.set("pwr", "on") == self.ON}
+        self.destroy()
+
+
 class LimitDialog(tk.Toplevel):
     """Asks for download/upload limits in KB/s."""
 
@@ -275,8 +365,8 @@ class LagLockApp:
         self._results = queue.Queue()
 
         root.title(f"{APP_NAME} {__version__}")
-        root.geometry("1040x640")
-        root.minsize(860, 520)
+        root.geometry("1040x740")
+        root.minsize(860, 640)
         self._style()
         self._build()
 
@@ -313,7 +403,7 @@ class LagLockApp:
         header = ttk.Frame(self.root, padding=(16, 12, 16, 4))
         header.pack(fill="x")
         ttk.Label(header, text=APP_NAME, style="Brand.TLabel").pack(side="left")
-        ttk.Label(header, text="  block apps · limit speed · gaming modes", style="Muted.TLabel").pack(
+        ttk.Label(header, text="  block apps · limit speed · gaming modes · boost", style="Muted.TLabel").pack(
             side="left", pady=(8, 0))
         self.lbl_gaming = ttk.Label(header, style="Status.TLabel")
         self.lbl_gaming.pack(side="right")
@@ -322,7 +412,7 @@ class LagLockApp:
 
         if not self.admin:
             warn = ttk.Label(self.root, padding=(16, 2), foreground=BAD,
-                             text="Not running as administrator: blocking, limits and gaming modes are off. "
+                             text="Not running as administrator: blocking, limits, gaming modes and Boost are off. "
                                   "Start LagLock with run.bat or 'Run as administrator'.")
             warn.pack(fill="x")
 
@@ -392,7 +482,80 @@ class LagLockApp:
         ttk.Button(side, text="⏹  Back to normal", style="Big.TButton", command=self.stop_gaming).pack(fill="x")
         self.lbl_mode_detail = ttk.Label(side, style="Muted.TLabel", wraplength=340, justify="left")
         self.lbl_mode_detail.pack(anchor="w", pady=(10, 0))
+
+        ttk.Separator(side).pack(fill="x", pady=12)
+        ttk.Label(side, text="Boost mode", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(side, style="Muted.TLabel", wraplength=340, justify="left",
+                  text="Frees CPU, disk and RAM: pauses safe background services, closes sync apps and "
+                       "updaters, uses the fastest power plan. Works with or without a gaming mode.").pack(
+            anchor="w", pady=(2, 8))
+        row = ttk.Frame(side)
+        row.pack(fill="x")
+        ttk.Button(row, text="⚡  Boost on", style="Big.TButton", command=self.start_boost).pack(
+            side="left", fill="x", expand=True)
+        ttk.Button(row, text="↩  Boost off", style="Big.TButton", command=self.stop_boost).pack(
+            side="left", fill="x", expand=True, padx=(6, 0))
+        link = ttk.Label(side, text="Choose what Boost stops…", style="Link.TLabel", cursor="hand2")
+        link.pack(anchor="w", pady=(6, 0))
+        link.bind("<Button-1>", lambda e: self.choose_boost())
         return tab
+
+    # ---------------------------------------------------------- boost
+
+    def choose_boost(self):
+        dlg = BoostChoiceDialog(self.root, self.cfg["boost_choice"])
+        self.root.wait_window(dlg)
+        if dlg.result is not None:
+            self.cfg["boost_choice"] = dlg.result
+            self.cfg.save()
+            self.set_status("Boost choices saved" + (" (used next time you turn Boost on)."
+                                                     if self.cfg["boost"]["active"] else "."))
+
+    def start_boost(self):
+        if not self._need_admin():
+            return
+        if self.cfg["boost"]["active"]:
+            self.set_status("Boost is already on. Boost off first to change what it stopped.")
+            return
+
+        def work():
+            return boost.boost_on(self.cfg["boost_choice"], protect_pids={os.getpid()})
+
+        def done(result):
+            state, notes = result
+            self.cfg["boost"] = state
+            self.cfg.save()
+            self.update_labels()
+            n_svc, n_app = len(state["services"]), len(state["apps"])
+            msg = (f"Boost on: paused {n_svc} service{'s' if n_svc != 1 else ''}, closed {n_app} "
+                   f"app{'s' if n_app != 1 else ''}" + (", fast power plan." if state["power_prev"] else "."))
+            self.set_status(msg)
+            if notes:
+                messagebox.showinfo(APP_NAME, msg + "\n\nLeft running:\n" + "\n".join(notes[:12]), parent=self.root)
+        self.run_bg(work, done, "Turning Boost on…")
+
+    def stop_boost(self, then=None):
+        if not self._need_admin():
+            return
+        state = self.cfg["boost"]
+        if not state["active"]:
+            self.set_status("Boost is already off.")
+            if then:
+                then()
+            return
+
+        def done(notes):
+            self.cfg["boost"] = dict(boost.DEFAULT_STATE)
+            self.cfg.save()
+            self.update_labels()
+            self.set_status("Boost off: services, apps and power plan are back to normal.")
+            if notes:
+                messagebox.showinfo(APP_NAME, "Boost off.\n\n" + "\n".join(notes[:12]) +
+                                    "\n\nServices that only run when needed can stop by themselves; "
+                                    "Windows starts them again when it needs them.", parent=self.root)
+            if then:
+                then()
+        self.run_bg(lambda: boost.boost_off(state), done, "Turning Boost off…")
 
     def refresh_games(self):
         def work():
@@ -479,6 +642,14 @@ class LagLockApp:
         self.run_bg(lambda: firewall.gaming_off(state["previous"]), done, "Turning gaming mode off…")
 
     def _check_leftover_gaming(self):
+        if self.cfg["boost"]["active"] and self.admin:
+            if messagebox.askyesno(APP_NAME, "Boost mode is still on from last time (some background "
+                                             "services are paused).\n\nTurn Boost off now?", parent=self.root):
+                self.stop_boost(then=self._check_leftover_firewall)
+                return
+        self._check_leftover_firewall()
+
+    def _check_leftover_firewall(self):
         state = self.cfg["gaming"]
         if state["active"] and self.admin:
             if messagebox.askyesno(
@@ -961,6 +1132,8 @@ class LagLockApp:
         else:
             self.lbl_gaming.configure(text="● Normal", foreground=OK)
             self.lbl_mode_detail.configure(text="No gaming mode active.")
+        if self.cfg["boost"]["active"]:
+            self.lbl_gaming.configure(text=self.lbl_gaming.cget("text") + "  ⚡ Boost", foreground=ACCENT)
         if not HAVE_WINDIVERT:
             self.lbl_shaper.configure(text="Speed limiter: pydivert missing", foreground=BAD)
         elif not self.admin:
@@ -974,15 +1147,20 @@ class LagLockApp:
                                       foreground=OK)
 
     def on_close(self):
-        if self.cfg["gaming"]["active"] and self.admin:
+        gaming, boosted = self.cfg["gaming"]["active"], self.cfg["boost"]["active"]
+        if (gaming or boosted) and self.admin:
+            what = []
+            if gaming:
+                what.append("A gaming mode is on, so other apps have no internet.")
+            if boosted:
+                what.append("Boost is on, so some background services are paused.")
             answer = messagebox.askyesnocancel(
-                APP_NAME, "A gaming mode is still on, so other apps have no internet.\n\n"
-                          "Turn it off before closing?\n(No keeps it on after LagLock closes.)",
-                parent=self.root)
+                APP_NAME, "\n".join(what) + "\n\nGo back to normal before closing?\n"
+                                            "(No keeps it as it is after LagLock closes.)", parent=self.root)
             if answer is None:
                 return
             if answer:
-                self.stop_gaming(then=self._quit)
+                self.stop_gaming(then=lambda: self.stop_boost(then=self._quit))
                 return
         self._quit()
 

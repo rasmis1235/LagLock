@@ -4,7 +4,7 @@ Copyright 2026 Rasmi Ranjan Sahoo
 Licensed under the Apache License, Version 2.0. See LICENSE and NOTICE.
 """
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 APP_NAME = "LagLock"
 AUTHOR = "Rasmi Ranjan Sahoo"
 REPO = "rasmis1235/LagLock"

@@ -75,6 +75,16 @@ Speed limits are active while LagLock is open.
 
 Need one more program online while gaming, such as OBS or a voice app? Add it under **Settings → Always allowed in gaming modes**: **Add…** to browse for an exe, **From running…** to pick programs that are open right now (ones using the internet are marked ●), or **Bulk edit…** to paste a whole list of paths, one per line.
 
+### Boost mode
+Frees CPU, disk and RAM while you play. In the **Gaming mode** tab click **⚡ Boost on**; click **↩ Boost off** to put everything back. It works on its own or together with Squad/Focus mode.
+
+Boost on:
+- **pauses background Windows services** that are safe to stop: SysMain (Superfetch), the Search indexer, telemetry, Windows Update, BITS, Delivery Optimization, error reporting, Edge/Google/Adobe updaters and a few more. Only services that are running and that nothing else needs are stopped. Nothing is disabled: Boost off starts them again, and so does restarting Windows.
+- **closes background apps**: OneDrive, Google Drive and Dropbox (reopened by Boost off), Widgets, Phone Link and Adobe helpers.
+- **switches to the Ultimate or High performance power plan** if your PC has one. Boost off puts your old plan back.
+
+**Choose what Boost stops…** lets you switch every item on or off and add your own programs to close. Services that keep games, sound, network, input, anti-cheat and security working are never on the list. If LagLock closes or crashes while Boost is on, it offers to turn it off next time, and `LagLock.exe --restore` turns it off too.
+
 ## Run from source
 
 Needs [Python 3.9+](https://www.python.org/downloads/).
@@ -99,7 +109,7 @@ From the app: **Settings → Remove all LagLock rules**.
 From an administrator terminal, even if the app will not start:
 
 ```powershell
-LagLock.exe --restore      # turn a gaming mode off   (from source: python -m laglock --restore)
+LagLock.exe --restore      # turn a gaming mode and Boost off (from source: python -m laglock --restore)
 LagLock.exe --uninstall    # remove every LagLock rule (from source: python -m laglock --uninstall)
 ```
 

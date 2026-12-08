@@ -8,7 +8,7 @@ import shutil
 import tempfile
 import unittest
 
-from laglock import firewall, games, updater
+from laglock import boost, firewall, games, updater
 from laglock.app import fmt_limit, fmt_rate, parse_path_list
 from laglock.updater import version_tuple
 from laglock.config import Config
@@ -180,6 +180,42 @@ class UpdaterTest(TempDirTest):
         with open(target + ".old") as f:
             self.assertEqual(f.read(), "old")
         self.assertFalse(os.path.exists(new))
+
+
+class BoostTest(unittest.TestCase):
+    def test_catalog(self):
+        names = [s[0] for s in boost.SERVICES]
+        self.assertEqual(len(names), len(set(names)))
+        apps = [a[0] for a in boost.APPS]
+        self.assertEqual(len(apps), len(set(apps)))
+        for a in apps:
+            self.assertEqual(a, a.lower())
+            self.assertTrue(a.endswith(".exe"))
+        # services that keep games, audio, network, input and security working must never be on the list
+        for keep in ("Audiosrv", "AudioEndpointBuilder", "Dhcp", "Dnscache", "mpssvc", "WinDefend",
+                     "XblAuthManager", "XblGameSave", "BFE", "nsi", "Netman", "EasyAntiCheat", "vgc"):
+            self.assertNotIn(keep.lower(), [n.lower() for n in names])
+
+    def test_resolve_choice(self):
+        d = boost.default_choice()
+        self.assertIn("SysMain", d["services"])
+        self.assertNotIn("Spooler", d["services"])  # off by default
+        self.assertTrue(d["power"])
+        c = boost.resolve_choice({"services": ["WSearch"], "power": False, "junk": 1, "apps": "bad"})
+        self.assertEqual(c["services"], ["WSearch"])
+        self.assertFalse(c["power"])
+        self.assertEqual(c["apps"], d["apps"])
+        self.assertNotIn("junk", c)
+        self.assertEqual(boost.resolve_choice(None), d)
+
+    def test_pick_fast_scheme(self):
+        listing = ("Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)\n"
+                   "Power Scheme GUID: cc4d9fb1-e75d-4cd1-be39-097e24c47ada  (Ultimate Performance)\n"
+                   "Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance) *\n")
+        self.assertEqual(boost.pick_fast_scheme(listing), "cc4d9fb1-e75d-4cd1-be39-097e24c47ada")
+        no_ultimate = "\n".join(listing.splitlines()[::2])
+        self.assertEqual(boost.pick_fast_scheme(no_ultimate), boost.HIGH_PERFORMANCE)
+        self.assertIsNone(boost.pick_fast_scheme(listing.splitlines()[0]))
 
 
 class FirewallTest(unittest.TestCase):

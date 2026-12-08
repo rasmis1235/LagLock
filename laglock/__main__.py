@@ -52,13 +52,16 @@ def main(argv=None):
                 None, "Uninstall LagLock?\n\nThis removes every LagLock firewall rule, the shortcuts and the "
                       "program. Your settings stay in %APPDATA%\\LagLock.", APP_NAME, 0x24) != 6:  # 6 = Yes
             return 0
-        from . import firewall, updater
+        from . import boost, firewall, updater
         from .config import Config
+        cfg = Config()
         try:
+            if cfg["boost"].get("active"):
+                boost.boost_off(cfg["boost"])
+                cfg["boost"] = dict(boost.DEFAULT_STATE)
             firewall.remove_everything()
         except Exception as exc:  # still remove the program
-            say(f"Could not remove the firewall rules: {exc}")
-        cfg = Config()
+            say(f"Could not undo everything: {exc}")
         cfg["blocked"] = {}
         cfg["gaming"] = {"active": False, "mode": None, "game": None, "previous": {}}
         cfg.save()
@@ -73,13 +76,19 @@ def main(argv=None):
         from . import firewall
         from .config import Config
         cfg = Config()
+        from . import boost
+        boosted = cfg["boost"].get("active")
+        if boosted:
+            boost.boost_off(cfg["boost"])
+            cfg["boost"] = dict(boost.DEFAULT_STATE)
         if "--uninstall" in args:
             firewall.remove_everything()
             cfg["blocked"] = {}
-            say("Removed every LagLock rule.")
+            say("Removed every LagLock rule." + (" Boost mode turned off." if boosted else ""))
         else:
             firewall.gaming_off(cfg["gaming"].get("previous"))
-            say("Gaming mode off. All apps can use the internet again.")
+            say("Gaming mode off. All apps can use the internet again." +
+                (" Boost mode turned off: services and power plan restored." if boosted else ""))
         cfg["gaming"] = {"active": False, "mode": None, "game": None, "previous": {}}
         cfg.save()
         return 0

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 - 2026-12-08
+
+- **Boost mode** (Gaming mode tab): pauses safe background services (SysMain, Search indexer, telemetry, Windows Update, BITS, Delivery Optimization, updaters…), closes background apps (OneDrive, Google Drive, Dropbox, Widgets, Phone Link, Adobe helpers) and switches to the Ultimate/High performance power plan. **Boost off** starts exactly those services again, reopens the sync apps and restores the old power plan
+- **Choose what Boost stops…**: switch each service and app on or off, add your own programs to close
+- Boost state survives a crash: LagLock offers to turn it off on next start, and `--restore` / uninstall turn it off too
+
 ## 1.3.0 - 2026-12-08
 
 - **Install like a normal app**: on first start LagLock offers to install itself to `%LOCALAPPDATA%\Programs\LagLock` with Start menu and desktop shortcuts and an entry in Windows *Installed apps* (uninstalling there also removes every LagLock firewall rule)
