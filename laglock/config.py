@@ -27,6 +27,9 @@ DEFAULTS = {
     "boost_choice": {},
     # what Boost mode changed, so it can be undone (also after a crash)
     "boost": {"active": False, "services": [], "apps": [], "reopen": [], "power_prev": ""},
+    # game tunnel profiles: name -> {"ping": address used for the ping test}
+    # (the .conf files with keys live in %APPDATA%\LagLock\tunnels, not here)
+    "tunnels": {},
     # gaming mode state, kept so a crash can be undone on next start
     "gaming": {"active": False, "mode": None, "game": None, "previous": {}},
 }

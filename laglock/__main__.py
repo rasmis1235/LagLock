@@ -49,16 +49,18 @@ def main(argv=None):
             say("Run this as administrator.")
             return 1
         if ctypes.windll.user32.MessageBoxW(
-                None, "Uninstall LagLock?\n\nThis removes every LagLock firewall rule, the shortcuts and the "
-                      "program. Your settings stay in %APPDATA%\\LagLock.", APP_NAME, 0x24) != 6:  # 6 = Yes
+                None, "Uninstall LagLock?\n\nThis removes every LagLock firewall rule, turns off its game "
+                      "tunnel and removes the shortcuts and the program. Your settings stay in %APPDATA%\\LagLock.", APP_NAME, 0x24) != 6:  # 6 = Yes
             return 0
-        from . import boost, firewall, updater
+        from . import boost, firewall, tunnel, updater
         from .config import Config
         cfg = Config()
         try:
             if cfg["boost"].get("active"):
                 boost.boost_off(cfg["boost"])
                 cfg["boost"] = dict(boost.DEFAULT_STATE)
+            for name in set(tunnel.running_tunnels()) & set(tunnel.list_profiles()):
+                tunnel.disconnect(name)
             firewall.remove_everything()
         except Exception as exc:  # still remove the program
             say(f"Could not undo everything: {exc}")

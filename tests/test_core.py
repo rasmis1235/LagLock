@@ -8,7 +8,7 @@ import shutil
 import tempfile
 import unittest
 
-from laglock import boost, firewall, games, updater
+from laglock import boost, firewall, games, tunnel, updater
 from laglock.app import fmt_limit, fmt_rate, parse_path_list
 from laglock.updater import version_tuple
 from laglock.config import Config
@@ -224,6 +224,73 @@ class FirewallTest(unittest.TestCase):
         self.assertEqual(a, firewall._rule_id(r"c:\games\game.EXE"))
         self.assertNotEqual(a, firewall._rule_id(r"C:\Games\Other.exe"))
         self.assertTrue(a.startswith("LagLock-B-"))
+
+
+class TunnelTest(unittest.TestCase):
+    def test_x25519_matches_rfc7748(self):
+        import base64
+        priv = bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+        pub = tunnel.public_key(base64.b64encode(priv).decode())
+        self.assertEqual(base64.b64decode(pub).hex(),
+                         "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+
+    def test_generated_keys_are_valid(self):
+        k = tunnel.generate_private_key()
+        self.assertTrue(tunnel.is_key(k))
+        self.assertTrue(tunnel.is_key(tunnel.public_key(k)))
+        self.assertNotEqual(k, tunnel.generate_private_key())
+        self.assertFalse(tunnel.is_key("not-a-key"))
+
+    def fields(self, **over):
+        f = dict(tunnel.DEFAULTS, host="203.0.113.10", private_key=tunnel.generate_private_key(),
+                 server_key=tunnel.public_key(tunnel.generate_private_key()))
+        f.update(over)
+        return f
+
+    def test_build_and_read_back(self):
+        f = self.fields()
+        conf = tunnel.parse_conf(tunnel.build_conf(f))
+        back = tunnel.fields_from_conf(conf)
+        for key in ("host", "port", "server_key", "private_key", "address", "dns", "allowed", "mtu", "keepalive"):
+            self.assertEqual(back[key], f[key], key)
+        self.assertEqual(conf["peers"][0]["endpoint"], "203.0.113.10:51820")
+        self.assertEqual(tunnel.default_ping_target(conf), "10.66.0.1")
+
+    def test_ipv6_endpoint_gets_brackets(self):
+        conf = tunnel.parse_conf(tunnel.build_conf(self.fields(host="2406:da1a::7b")))
+        self.assertEqual(conf["peers"][0]["endpoint"], "[2406:da1a::7b]:51820")
+        self.assertEqual(tunnel.split_endpoint("[2406:da1a::7b]:51820"), ("2406:da1a::7b", 51820))
+        self.assertEqual(tunnel.split_endpoint("vpn.example.com:443"), ("vpn.example.com", 443))
+
+    def test_bad_input_is_refused(self):
+        for over in ({"host": ""}, {"server_key": "abc"}, {"private_key": ""}, {"address": "10.66.0.999/32"},
+                     {"allowed": "everything"}, {"port": "x"}, {"mtu": "9000"}):
+            with self.assertRaises(tunnel.TunnelError, msg=str(over)):
+                tunnel.build_conf(self.fields(**over))
+        with self.assertRaises(tunnel.TunnelError):
+            tunnel.split_endpoint("2406:da1a::7b:51820")  # IPv6 without brackets is ambiguous
+
+    def test_parse_imported_file(self):
+        k = tunnel.generate_private_key()
+        text = ("# from my provider\n[Interface]\nPrivateKey = %s\nAddress = 10.8.0.5/24, fd00::5/64\n\n"
+                "[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nAllowedIPs = ::/0\nEndpoint = 1.2.3.4:51820\n"
+                % (k, tunnel.public_key(k)))
+        conf = tunnel.check_conf(tunnel.parse_conf(text))
+        self.assertEqual(tunnel.split_list(conf["peers"][0]["allowedips"]), ["0.0.0.0/0", "::/0"])
+        self.assertEqual(tunnel.default_ping_target(conf), "10.8.0.1")
+
+    def test_names(self):
+        self.assertEqual(tunnel.clean_name("My AWS Mumbai!"), "My-AWS-Mumbai")
+        self.assertTrue(tunnel.NAME_RE.match(tunnel.clean_name("x" * 50)))
+        self.assertEqual(tunnel.clean_name("   "), "game-tunnel")
+
+    def test_server_script_has_only_public_key(self):
+        priv = tunnel.generate_private_key()
+        script = tunnel.server_script(tunnel.public_key(priv), "10.66.0.2/32", port=51820)
+        self.assertIn(tunnel.public_key(priv), script)
+        self.assertNotIn(priv, script)
+        self.assertIn("AllowedIPs = 10.66.0.2/32", script)
+        self.assertIn("--dport 51820", script)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0 - 2026-12-08
+
+- **Game tunnel** tab: route your game through your own WireGuard server close to the game's servers for lower, steadier ping
+  - **Add your server…**: enter the server's IP (IPv4, IPv6 or host name), port, public key and your tunnel address; LagLock makes your key pair and shows the public key to put on the server
+  - **Import .conf…** for configs from your server or a provider
+  - **Server setup script…**: a ready bash script that turns a fresh Ubuntu VM into a WireGuard server for this PC and prints the key to paste back
+  - **Connect / Disconnect**, live handshake and data counters, **Test ping** through the tunnel
+  - Uses the official WireGuard for Windows (offers to install it with winget); keys stay in `%APPDATA%\LagLock\tunnels`, readable only by you, administrators and SYSTEM
+- Gaming modes allow WireGuard automatically, so a tunnel keeps working in Squad and Focus mode
+- Uninstalling LagLock turns its tunnel off
+
 ## 1.4.0 - 2026-12-08
 
 - **Boost mode** (Gaming mode tab): pauses safe background services (SysMain, Search indexer, telemetry, Windows Update, BITS, Delivery Optimization, updaters…), closes background apps (OneDrive, Google Drive, Dropbox, Widgets, Phone Link, Adobe helpers) and switches to the Ultimate/High performance power plan. **Boost off** starts exactly those services again, reopens the sync apps and restores the old power plan

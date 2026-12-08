@@ -38,6 +38,7 @@ Windows updates, OneDrive, browsers and launchers download in the background whi
 | ⏱ **Speed limits** | Set a download and upload cap per app, for example Steam at 2 MB/s while you play. |
 | 🎧 **Squad mode** | Only your game, its launcher, its anti-cheat, **Discord** and **your browsers** can use the internet. |
 | 🎯 **Focus mode** | Only your game, its launcher and its anti-cheat. Nothing else gets online. |
+| 🔗 **Game tunnel** | Route your game through **your own WireGuard server** close to the game's servers, for a shorter, steadier path than your internet provider's. Add your server's IP and keys, or import a `.conf`. |
 | 🔍 **Finds your games** | Scans Steam (all libraries), Epic, Riot and `X:\Games` folders. Any other game can be added by hand. |
 | 🛡 **Safe to undo** | One click on *Back to normal* restores everything. If your PC crashes in a gaming mode, LagLock offers to undo it on the next start. |
 | 🪶 **Light** | Your game's traffic never passes through LagLock, so it adds **no delay** to your game. |
@@ -85,6 +86,24 @@ Boost on:
 
 **Choose what Boost stops…** lets you switch every item on or off and add your own programs to close. Services that keep games, sound, network, input, anti-cheat and security working are never on the list. If LagLock closes or crashes while Boost is on, it offers to turn it off next time, and `LagLock.exe --restore` turns it off too.
 
+### Game tunnel
+Sends your game's traffic through your own WireGuard server. If your internet provider takes a long or unsteady route to the game's servers (mobile data, CGNAT, far-away peering), a server in the **same city or cloud region as the game's servers** can lower ping and jitter. Example: Valorant Mumbai over Indian mobile data went from about 77 ms to 58 ms through an AWS Mumbai server reached over IPv6.
+
+You need your own server, which is often free: a free-tier or always-free cloud VM, or any VPS with WireGuard. LagLock does not provide one.
+
+1. Open the **Game tunnel** tab and click **Add your server…**.
+2. **Already have a WireGuard server?** Fill in its IP (IPv4 or IPv6) and port, the server's public key and your tunnel address. LagLock makes your key pair; put **Your public key** on the server. Or click **Import .conf…** to use a config file from your server or provider.
+3. **No server yet?** Fill in a name, click **Server setup script…**, run that script on a fresh Ubuntu VM (`sudo bash laglock-server.sh`) and open UDP port 51820 in your cloud firewall. Paste the server public key and IP it prints back into LagLock.
+4. Click **Save**, pick the tunnel and click **🔗 Connect**. **Test ping** checks the route through the tunnel. **⛓ Disconnect** goes back to your normal internet.
+
+Tips:
+- Your mobile provider gives you **native IPv6**? Try the server's IPv6 address as the server IP. It can skip your provider's IPv4 translation (464XLAT/CGNAT) and save a few more ms.
+- While connected **all** your PC's traffic goes through the server. Disconnect for big downloads so you don't use up the server's free data allowance.
+- The tunnel keeps running after LagLock closes, like any VPN. Gaming modes allow WireGuard automatically.
+- Switching tunnels drops the connection for a few seconds: do it between matches.
+
+The tunnel uses the official [WireGuard for Windows](https://www.wireguard.com/install/); LagLock offers to install it the first time. Your private key is stored in `%APPDATA%\LagLock\tunnels`, a folder only you, administrators and SYSTEM can read, and never leaves your PC.
+
 ## Run from source
 
 Needs [Python 3.9+](https://www.python.org/downloads/).
@@ -101,6 +120,8 @@ cd LagLock
 
 - **Blocking and gaming modes** use the built-in **Windows Firewall**. LagLock adds rules in two groups, `LagLock Block` and `LagLock Gaming`, which you can see in *Windows Defender Firewall with Advanced Security*. A gaming mode sets the default for outgoing traffic to *block* and adds *allow* rules for the game's programs, its launcher, anti-cheat services (Vanguard, EasyAntiCheat, BattlEye, EA AC, ACE, FACEIT), DNS and DHCP. Back to normal puts the old default back and removes those rules.
 - **Speed limits** use the open-source [WinDivert](https://github.com/basil00/WinDivert) driver through [pydivert](https://github.com/ffalcinelli/pydivert). LagLock reads which network ports belong to which program and diverts **only the traffic of limited apps**. Each limited app gets a token bucket per direction. Packets above the limit wait briefly, or are dropped if the backlog grows, which makes the sender slow down.
+
+- **Game tunnel** drives the official WireGuard for Windows: each profile is a standard WireGuard `.conf`, started as the Windows service `WireGuardTunnel$<name>` with `wireguard.exe /installtunnelservice`, and stopped with `/uninstalltunnelservice`. Key pairs are made in LagLock (Curve25519, RFC 7748), so you can set up a server before installing anything.
 
 ## Undo everything
 
@@ -125,6 +146,10 @@ Set-NetFirewallProfile -All -DefaultOutboundAction NotConfigured
 
 **A game can't connect in a gaming mode.** Its launcher or anti-cheat probably lives outside the game folder. Add that program under *Settings → Always allowed*, and please [open an issue](https://github.com/rasmis1235/LagLock/issues/new/choose) so it can be added for everyone.
 
+**Will the game tunnel lower my ping?** Only if your provider's route to the game is the problem. A tunnel can't make the first hop (your Wi-Fi or mobile network) faster, and a server far from the game's servers makes ping worse. Pick a server in the same city or cloud region as the game's servers. Compare the in-game ping with the tunnel on and off.
+
+**Is the game tunnel allowed by anti-cheat?** It is an ordinary VPN at the network level and never touches the game. Riot, Valve and others allow VPN use in general, but follow your game's rules.
+
 **Does it work on Windows 11 Home?** Yes.
 
 **Where are my settings?** `%APPDATA%\LagLock\config.json`.
@@ -147,3 +172,4 @@ You may use, change and share it for free, **as long as you give credit**. Keep 
 
 - [pydivert](https://github.com/ffalcinelli/pydivert) and [WinDivert](https://github.com/basil00/WinDivert): LGPL-3.0 or GPL-2.0
 - [psutil](https://github.com/giampaolo/psutil): BSD-3-Clause
+- [WireGuard for Windows](https://www.wireguard.com/) (not bundled; installed separately when you use the game tunnel): MIT. WireGuard is a registered trademark of Jason A. Donenfeld.

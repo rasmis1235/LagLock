@@ -17,7 +17,7 @@ try:
 except ImportError:
     psutil = None
 
-from . import APP_NAME, AUTHOR, REPO_URL, __version__, boost, firewall, games, updater
+from . import APP_NAME, AUTHOR, REPO_URL, __version__, boost, firewall, games, tunnel, updater
 from .config import CONFIG_DIR, Config
 from .shaper import HAVE_WINDIVERT, Shaper
 
@@ -57,6 +57,13 @@ def fmt_limit(kbps):
     if not kbps:
         return "-"
     return f"{kbps / 1024:g} MB/s" if kbps >= 1024 and kbps % 128 == 0 else f"{kbps} KB/s"
+
+
+def fmt_bytes(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
 
 
 def parse_path_list(text):
@@ -351,6 +358,197 @@ class LimitDialog(tk.Toplevel):
         self.destroy()
 
 
+class TextDialog(tk.Toplevel):
+    """Shows text the user can copy or save (used for the server setup script)."""
+
+    def __init__(self, parent, title, intro, text, save_name):
+        super().__init__(parent)
+        self.title(title)
+        self.transient(parent)
+        self.geometry("760x560")
+        self.text_value = text
+        self.save_name = save_name
+        body = ttk.Frame(self, padding=14)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=intro, wraplength=720, justify="left").pack(anchor="w", pady=(0, 8))
+        frame = ttk.Frame(body)
+        frame.pack(fill="both", expand=True)
+        self.txt = tk.Text(frame, wrap="none", font=("Consolas", 9), undo=False)
+        sb = ttk.Scrollbar(frame, orient="vertical", command=self.txt.yview)
+        self.txt.configure(yscrollcommand=sb.set)
+        self.txt.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+        self.txt.insert("1.0", text)
+        self.txt.configure(state="disabled")
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x", pady=(10, 0))
+        ttk.Button(buttons, text="Close", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="Save as…", command=self._save).pack(side="right", padx=6)
+        ttk.Button(buttons, text="Copy", style="Accent.TButton", command=self._copy).pack(side="right")
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _copy(self):
+        self.clipboard_clear()
+        self.clipboard_append(self.text_value)
+        messagebox.showinfo(APP_NAME, "Copied.", parent=self)
+
+    def _save(self):
+        path = filedialog.asksaveasfilename(parent=self, initialfile=self.save_name,
+                                            defaultextension=os.path.splitext(self.save_name)[1])
+        if path:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(self.text_value)
+
+
+class TunnelDialog(tk.Toplevel):
+    """Add or edit a game tunnel: your server's IP, keys and the other WireGuard settings."""
+
+    FIELDS = [
+        # key, label, hint
+        ("host", "Server IP or host name", "IPv4 like 203.0.113.10, IPv6 like 2406:da1a::1, or a host name"),
+        ("port", "Server port", "UDP port WireGuard listens on, usually 51820"),
+        ("server_key", "Server public key", "Printed by the server setup script (wg pubkey)"),
+        ("private_key", "Your private key", "Secret. Stays on this PC. Generate one or paste yours"),
+        ("address", "Your tunnel address", "Your PC's address inside the tunnel, e.g. 10.66.0.2/32"),
+        ("dns", "DNS (optional)", "DNS servers used while connected, e.g. 1.1.1.1"),
+        ("allowed", "Send through tunnel", "0.0.0.0/0 = all IPv4 traffic (games included)"),
+        ("mtu", "MTU (optional)", "1280 works on almost every network, mobile included"),
+        ("keepalive", "Keepalive seconds (optional)", "25 keeps mobile and CGNAT connections open"),
+        ("psk", "Preshared key (optional)", "Extra secret shared with the server; leave empty if none"),
+        ("ping", "Ping test address (optional)", "Server's address inside the tunnel, e.g. 10.66.0.1"),
+    ]
+
+    def __init__(self, parent, name="", fields=None, ping="", editing=False):
+        super().__init__(parent)
+        self.title("Edit tunnel" if editing else "Add your server")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.result = None
+        self.editing = editing
+        fields = dict(fields or {})
+        if not editing:
+            for k, v in tunnel.DEFAULTS.items():
+                fields.setdefault(k, v)
+            fields.setdefault("private_key", tunnel.generate_private_key())
+        fields["ping"] = ping
+
+        body = ttk.Frame(self, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Your WireGuard server", style="Title.TLabel").grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(body, style="Muted.TLabel", wraplength=600, justify="left", text=(
+            "Fill in your own server (a VPS or cloud VM close to the game's servers). No server yet? Fill in "
+            "the name, then use \"Server setup script…\" to set one up, and paste back the key it prints.")).grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=(0, 10))
+
+        self.name_var = tk.StringVar(value=name)
+        ttk.Label(body, text="Name").grid(row=2, column=0, sticky="w", pady=3)
+        e = ttk.Entry(body, textvariable=self.name_var, width=52)
+        e.grid(row=2, column=1, sticky="w", padx=8)
+        if editing:
+            e.configure(state="disabled")
+        ttk.Label(body, text="Letters, digits, - _ . (no spaces)", style="Muted.TLabel").grid(
+            row=2, column=2, sticky="w")
+
+        self.vars = {}
+        row = 3
+        for key, label, hint in self.FIELDS:
+            var = tk.StringVar(value=fields.get(key, ""))
+            self.vars[key] = var
+            ttk.Label(body, text=label).grid(row=row, column=0, sticky="w", pady=3)
+            ent = ttk.Entry(body, textvariable=var, width=52, show="•" if key in ("private_key", "psk") else "")
+            ent.grid(row=row, column=1, sticky="w", padx=8)
+            if key in ("private_key", "psk"):
+                setattr(self, "ent_" + key, ent)
+            ttk.Label(body, text=hint, style="Muted.TLabel", wraplength=300, justify="left").grid(
+                row=row, column=2, sticky="w")
+            row += 1
+            if key == "private_key":
+                keys = ttk.Frame(body)
+                keys.grid(row=row, column=1, columnspan=2, sticky="w", padx=8)
+                ttk.Button(keys, text="New key", command=self._new_key).pack(side="left")
+                self.show_var = tk.BooleanVar(value=False)
+                ttk.Checkbutton(keys, text="Show", variable=self.show_var, command=self._toggle_show).pack(
+                    side="left", padx=8)
+                row += 1
+                ttk.Label(body, text="Your public key").grid(row=row, column=0, sticky="w", pady=3)
+                self.pub_var = tk.StringVar()
+                ttk.Entry(body, textvariable=self.pub_var, width=52, state="readonly").grid(
+                    row=row, column=1, sticky="w", padx=8)
+                pk = ttk.Frame(body)
+                pk.grid(row=row, column=2, sticky="w")
+                ttk.Button(pk, text="Copy", command=self._copy_pub).pack(side="left")
+                ttk.Label(pk, text=" goes on the server", style="Muted.TLabel").pack(side="left")
+                row += 1
+        self.vars["private_key"].trace_add("write", lambda *a: self._update_pub())
+        self._update_pub()
+
+        buttons = ttk.Frame(body)
+        buttons.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(14, 0))
+        ttk.Button(buttons, text="Server setup script…", command=self._script).pack(side="left")
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="Save", style="Accent.TButton", command=self._ok).pack(side="right", padx=6)
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.grab_set()
+
+    def _new_key(self):
+        if self.editing and not messagebox.askyesno(
+                APP_NAME, "Make a new key pair?\n\nThe server only knows your old public key, so you must put "
+                          "the new public key on the server (or run the setup script again).", parent=self):
+            return
+        self.vars["private_key"].set(tunnel.generate_private_key())
+
+    def _toggle_show(self):
+        show = "" if self.show_var.get() else "•"
+        self.ent_private_key.configure(show=show)
+        self.ent_psk.configure(show=show)
+
+    def _update_pub(self):
+        try:
+            self.pub_var.set(tunnel.public_key(self.vars["private_key"].get()))
+        except tunnel.TunnelError:
+            self.pub_var.set("(enter a valid private key)")
+
+    def _copy_pub(self):
+        if tunnel.is_key(self.pub_var.get()):
+            self.clipboard_clear()
+            self.clipboard_append(self.pub_var.get())
+
+    def _fields(self):
+        return {k: v.get().strip() for k, v in self.vars.items()}
+
+    def _script(self):
+        f = self._fields()
+        try:
+            text = tunnel.server_script(self.pub_var.get(), f["address"] or tunnel.DEFAULTS["address"],
+                                        port=int(f["port"] or 51820))
+        except (tunnel.TunnelError, ValueError) as exc:
+            messagebox.showerror(APP_NAME, f"Fix this first: {exc}", parent=self)
+            return
+        TextDialog(self, "Server setup script", (
+            "1. Make a small Linux VM (Ubuntu) close to your game's servers, e.g. a free-tier cloud VM.\n"
+            "2. Open UDP port " + (f["port"] or "51820") + " for IPv4 and IPv6 in its cloud firewall.\n"
+            "3. Run this script on it:  sudo bash laglock-server.sh\n"
+            "4. Paste the server public key and IP it prints into this window, then Save and Connect.\n"
+            "The script contains only your PUBLIC key, so it is safe to copy around."),
+            text, "laglock-server.sh")
+
+    def _ok(self):
+        f = self._fields()
+        name = self.name_var.get().strip()
+        if not tunnel.NAME_RE.match(name):
+            messagebox.showerror(APP_NAME, "Name: 1-32 letters, digits or _ = + . - (no spaces).", parent=self)
+            return
+        try:
+            text = tunnel.build_conf(f)
+        except tunnel.TunnelError as exc:
+            messagebox.showerror(APP_NAME, str(exc), parent=self)
+            return
+        ping = f["ping"] or tunnel.default_ping_target(tunnel.parse_conf(text))
+        self.result = (name, text, ping)
+        self.destroy()
+
+
 class LagLockApp:
     def __init__(self, root, admin):
         self.root = root
@@ -403,7 +601,7 @@ class LagLockApp:
         header = ttk.Frame(self.root, padding=(16, 12, 16, 4))
         header.pack(fill="x")
         ttk.Label(header, text=APP_NAME, style="Brand.TLabel").pack(side="left")
-        ttk.Label(header, text="  block apps · limit speed · gaming modes · boost", style="Muted.TLabel").pack(
+        ttk.Label(header, text="  block apps · limit speed · gaming modes · boost · game tunnel", style="Muted.TLabel").pack(
             side="left", pady=(8, 0))
         self.lbl_gaming = ttk.Label(header, style="Status.TLabel")
         self.lbl_gaming.pack(side="right")
@@ -419,6 +617,7 @@ class LagLockApp:
         nb = ttk.Notebook(self.root)
         nb.pack(fill="both", expand=True, padx=12, pady=8)
         nb.add(self._build_gaming(nb), text="  Gaming mode  ")
+        nb.add(self._build_tunnel(nb), text="  Game tunnel  ")
         nb.add(self._build_apps(nb), text="  Apps  ")
         nb.add(self._build_settings(nb), text="  Settings  ")
         nb.add(self._build_about(nb), text="  About  ")
@@ -499,6 +698,331 @@ class LagLockApp:
         link.pack(anchor="w", pady=(6, 0))
         link.bind("<Button-1>", lambda e: self.choose_boost())
         return tab
+
+    # ------------------------------------------------------- tunnel tab
+
+    def _build_tunnel(self, parent):
+        tab = ttk.Frame(parent, padding=12)
+        tab.columnconfigure(0, weight=3)
+        tab.columnconfigure(1, weight=2)
+        tab.rowconfigure(2, weight=1)
+
+        ttk.Label(tab, text="Your tunnels", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(tab, style="Muted.TLabel", wraplength=560, justify="left", text=(
+            "Send your game's traffic through your own WireGuard server close to the game's servers, "
+            "for a shorter and steadier route than your internet provider gives you.")).grid(
+            row=1, column=0, sticky="w", pady=(2, 6))
+        frame = ttk.Frame(tab)
+        frame.grid(row=2, column=0, sticky="nsew")
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        self.tv_tunnels = ttk.Treeview(frame, columns=("server", "state"), selectmode="browse")
+        self.tv_tunnels.heading("#0", text="Name")
+        self.tv_tunnels.heading("server", text="Server")
+        self.tv_tunnels.heading("state", text="Status")
+        self.tv_tunnels.column("#0", width=150)
+        self.tv_tunnels.column("server", width=300)
+        self.tv_tunnels.column("state", width=110, stretch=False)
+        self.tv_tunnels.grid(row=0, column=0, sticky="nsew")
+        self.tv_tunnels.bind("<Double-1>", lambda e: self.edit_tunnel())
+        self.tv_tunnels.bind("<<TreeviewSelect>>", lambda e: self._show_tunnel_detail())
+
+        row = ttk.Frame(tab)
+        row.grid(row=3, column=0, sticky="w", pady=(6, 0))
+        ttk.Button(row, text="Add your server…", style="Accent.TButton", command=self.add_tunnel).pack(side="left")
+        ttk.Button(row, text="Import .conf…", command=self.import_tunnel).pack(side="left", padx=6)
+        ttk.Button(row, text="Edit…", command=self.edit_tunnel).pack(side="left")
+        ttk.Button(row, text="Remove", command=self.remove_tunnel).pack(side="left", padx=6)
+        ttk.Button(row, text="Open folder", command=lambda: (tunnel._secure_dir(), os.startfile(tunnel.TUNNEL_DIR))
+                   ).pack(side="left")
+
+        side = ttk.Frame(tab, padding=(18, 0, 0, 0))
+        side.grid(row=0, column=1, rowspan=4, sticky="nsew")
+        ttk.Label(side, text="Connection", style="Title.TLabel").pack(anchor="w")
+        self.lbl_tunnel_state = ttk.Label(side, style="Status.TLabel", wraplength=340, justify="left")
+        self.lbl_tunnel_state.pack(anchor="w", pady=(2, 10))
+        ttk.Button(side, text="🔗  Connect", style="Big.TButton", command=self.connect_tunnel).pack(fill="x")
+        ttk.Label(side, text="Uses the tunnel picked on the left", style="Muted.TLabel").pack(
+            anchor="w", pady=(2, 10))
+        ttk.Button(side, text="⛓  Disconnect", style="Big.TButton", command=self.disconnect_tunnel).pack(fill="x")
+        ttk.Label(side, text="Back to your normal internet", style="Muted.TLabel").pack(anchor="w", pady=(2, 10))
+        self.lbl_tunnel_detail = ttk.Label(side, style="Muted.TLabel", wraplength=340, justify="left")
+        self.lbl_tunnel_detail.pack(anchor="w")
+
+        ttk.Separator(side).pack(fill="x", pady=10)
+        prow = ttk.Frame(side)
+        prow.pack(fill="x")
+        ttk.Button(prow, text="Test ping", command=self.ping_tunnel).pack(side="left")
+        self.lbl_ping = ttk.Label(prow, style="Muted.TLabel", wraplength=250, justify="left")
+        self.lbl_ping.pack(side="left", padx=8)
+
+        ttk.Separator(side).pack(fill="x", pady=10)
+        self.lbl_wg = ttk.Label(side, wraplength=340, justify="left")
+        self.lbl_wg.pack(anchor="w")
+        self.btn_wg = ttk.Button(side, text="Install WireGuard", command=self.install_wireguard)
+        ttk.Label(side, style="Muted.TLabel", wraplength=340, justify="left", text=(
+            "The tunnel stays on after LagLock closes, like any VPN. While it is on, all your PC's traffic "
+            "goes through your server: disconnect for big downloads. Gaming modes allow WireGuard "
+            "automatically.")).pack(anchor="w", side="bottom", pady=(10, 0))
+        self._tunnel_running = tunnel.running_tunnels()
+        self._tunnel_stats = None
+        self.render_tunnels()
+        return tab
+
+    def render_tunnels(self):
+        keep = self.tv_tunnels.selection()
+        running = set(self._tunnel_running)
+        if not keep and running & set(tunnel.list_profiles()):
+            keep = (sorted(running & set(tunnel.list_profiles()))[0],)
+        self.tv_tunnels.delete(*self.tv_tunnels.get_children())
+        for name in tunnel.list_profiles():
+            try:
+                conf = tunnel.parse_conf(tunnel.read_profile(name))
+                server = conf["peers"][0].get("endpoint", "") if conf["peers"] else ""
+            except (OSError, tunnel.TunnelError):
+                server = "(can't read file)"
+            self.tv_tunnels.insert("", "end", iid=name, text=name,
+                                   values=(server, "● Connected" if name in running else "Off"))
+        if keep and self.tv_tunnels.exists(keep[0]):
+            self.tv_tunnels.selection_set(keep[0])
+        elif running & set(tunnel.list_profiles()):
+            self.tv_tunnels.selection_set(sorted(running & set(tunnel.list_profiles()))[0])
+        elif self.tv_tunnels.get_children():
+            self.tv_tunnels.selection_set(self.tv_tunnels.get_children()[0])
+        self._show_tunnel_detail()
+
+    def selected_tunnel(self):
+        sel = self.tv_tunnels.selection()
+        return sel[0] if sel else None
+
+    def _show_tunnel_detail(self):
+        mine = [n for n in self._tunnel_running if n in tunnel.list_profiles()]
+        other = [n for n in self._tunnel_running if n not in mine]
+        if mine:
+            text, color = f"● Connected: {', '.join(mine)}", OK
+        elif other:
+            text, color = f"● Another WireGuard tunnel is on: {', '.join(other)}", WARN
+        else:
+            text, color = "● Not connected (normal internet)", "#374151"
+        self.lbl_tunnel_state.configure(text=text, foreground=color)
+        s = self._tunnel_stats
+        if mine and s:
+            age = s["handshake_age"]
+            hs = "no handshake yet (check server IP, key and firewall)" if age is None else \
+                f"last handshake {age} s ago" + ("  ⚠ server not answering" if age > 180 else "")
+            self.lbl_tunnel_detail.configure(text=(
+                f"Server: {s['endpoint'] or '-'}\n{hs}\n"
+                f"Received {fmt_bytes(s['rx'])} · sent {fmt_bytes(s['tx'])}"))
+        else:
+            self.lbl_tunnel_detail.configure(text="")
+        if tunnel.wireguard_exe():
+            self.lbl_wg.configure(text="WireGuard for Windows: installed", foreground=OK)
+            self.btn_wg.pack_forget()
+        else:
+            self.lbl_wg.configure(text="WireGuard for Windows is needed for the tunnel (free, official).",
+                                  foreground=WARN)
+            if not self.btn_wg.winfo_ismapped():
+                self.btn_wg.pack(anchor="w", pady=(6, 0))
+
+    def _refresh_tunnel_state(self):
+        """Background: which tunnels run, plus live numbers for ours."""
+        def work():
+            running = tunnel.running_tunnels()
+            mine = [n for n in running if n in tunnel.list_profiles()]
+            return running, (tunnel.stats(mine[0]) if mine and self.admin else None)
+
+        def done(result):
+            running, stats = result
+            changed = running != self._tunnel_running
+            self._tunnel_running, self._tunnel_stats = running, stats
+            if changed:
+                self.render_tunnels()
+            else:
+                self._show_tunnel_detail()
+        self.run_bg(work, done, self.status.cget("text"), exclusive=False)
+
+    def _save_tunnel(self, name, text, ping, overwrite=False):
+        tunnel.save_profile(name, text, overwrite=overwrite)
+        self.cfg["tunnels"][name] = {"ping": ping}
+        self.cfg.save()
+        self.render_tunnels()
+        self.tv_tunnels.selection_set(name)
+
+    def add_tunnel(self):
+        dlg = TunnelDialog(self.root)
+        self.root.wait_window(dlg)
+        if not dlg.result:
+            return
+        name, text, ping = dlg.result
+        if name in tunnel.list_profiles() and not messagebox.askyesno(
+                APP_NAME, f"A tunnel called '{name}' exists. Replace it?", parent=self.root):
+            return
+        try:
+            self._save_tunnel(name, text, ping, overwrite=True)
+        except (OSError, tunnel.TunnelError) as exc:
+            messagebox.showerror(APP_NAME, str(exc), parent=self.root)
+            return
+        self.set_status(f"Tunnel '{name}' saved. Pick it and press Connect.")
+
+    def import_tunnel(self):
+        path = filedialog.askopenfilename(title="WireGuard config to import", parent=self.root,
+                                          filetypes=[("WireGuard config", "*.conf"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8-sig") as f:
+                text = f.read()
+            conf = tunnel.check_conf(tunnel.parse_conf(text))
+        except (OSError, UnicodeDecodeError, tunnel.TunnelError) as exc:
+            messagebox.showerror(APP_NAME, f"Can't use this file:\n{exc}", parent=self.root)
+            return
+        name = tunnel.clean_name(os.path.splitext(os.path.basename(path))[0])
+        if name in tunnel.list_profiles() and not messagebox.askyesno(
+                APP_NAME, f"A tunnel called '{name}' exists. Replace it?", parent=self.root):
+            return
+        try:
+            self._save_tunnel(name, text, tunnel.default_ping_target(conf), overwrite=True)
+        except (OSError, tunnel.TunnelError) as exc:
+            messagebox.showerror(APP_NAME, str(exc), parent=self.root)
+            return
+        self.set_status(f"Imported '{name}'. Its keys are kept in {tunnel.TUNNEL_DIR}.")
+
+    def edit_tunnel(self):
+        name = self.selected_tunnel()
+        if not name:
+            return
+        try:
+            conf = tunnel.parse_conf(tunnel.read_profile(name))
+        except (OSError, tunnel.TunnelError) as exc:
+            messagebox.showerror(APP_NAME, str(exc), parent=self.root)
+            return
+        if len(conf["peers"]) != 1 or any(k not in ("privatekey", "address", "dns", "mtu")
+                                          for k in conf["interface"]):
+            if messagebox.askyesno(APP_NAME, "This file has settings the form can't show (several peers or "
+                                             "extra options). Open it in Notepad instead?", parent=self.root):
+                subprocess.Popen(["notepad.exe", tunnel.conf_path(name)])
+            return
+        ping = self.cfg["tunnels"].get(name, {}).get("ping", "")
+        dlg = TunnelDialog(self.root, name, tunnel.fields_from_conf(conf), ping, editing=True)
+        self.root.wait_window(dlg)
+        if not dlg.result:
+            return
+        _, text, ping = dlg.result
+        try:
+            self._save_tunnel(name, text, ping, overwrite=True)
+        except (OSError, tunnel.TunnelError) as exc:
+            messagebox.showerror(APP_NAME, str(exc), parent=self.root)
+            return
+        msg = f"Tunnel '{name}' saved."
+        if name in self._tunnel_running:
+            msg += " Disconnect and connect again to use the changes."
+        self.set_status(msg)
+
+    def remove_tunnel(self):
+        name = self.selected_tunnel()
+        if not name:
+            return
+        if not messagebox.askyesno(APP_NAME, f"Remove tunnel '{name}'?\n\nIts keys are deleted from this PC. "
+                                             "Your server is not changed.", parent=self.root):
+            return
+
+        def work():
+            if name in tunnel.running_tunnels():
+                tunnel.disconnect(name)
+            tunnel.delete_profile(name)
+
+        def done(_):
+            self.cfg["tunnels"].pop(name, None)
+            self.cfg.save()
+            self._tunnel_running = [n for n in self._tunnel_running if n != name]
+            self.render_tunnels()
+            self.set_status(f"Tunnel '{name}' removed.")
+        self.run_bg(work, done, "Removing tunnel…")
+
+    def connect_tunnel(self):
+        if not self._need_admin():
+            return
+        name = self.selected_tunnel()
+        if not name:
+            messagebox.showinfo(APP_NAME, "Add your server first, or pick a tunnel from the list.", parent=self.root)
+            return
+        if not tunnel.wireguard_exe():
+            if messagebox.askyesno(APP_NAME, "The tunnel needs WireGuard for Windows (free, official).\n\n"
+                                             "Install it now?", parent=self.root):
+                self.install_wireguard(then=self.connect_tunnel)
+            return
+        if self.cfg["gaming"]["active"]:
+            self.set_status("Tip: switching tunnels drops your connection for a few seconds. Do it between matches.")
+        running = tunnel.running_tunnels()
+        mine = [n for n in running if n in tunnel.list_profiles() and n != name]
+        other = [n for n in running if n not in tunnel.list_profiles()]
+        if other and not messagebox.askyesno(
+                APP_NAME, f"Another WireGuard tunnel is on ({', '.join(other)}). Two tunnels that both carry "
+                          "all traffic don't work together.\n\nTurn it off and connect?", parent=self.root):
+            return
+
+        def done(_):
+            self._tunnel_running = tunnel.running_tunnels()
+            self.render_tunnels()
+            self.set_status(f"Connected to '{name}'. Press Test ping to check the route.")
+            self.root.after(3000, self._refresh_tunnel_state)
+        self.run_bg(lambda: tunnel.connect(name, stop_others=mine + other), done, f"Connecting '{name}'…")
+
+    def disconnect_tunnel(self):
+        if not self._need_admin():
+            return
+        running = [n for n in tunnel.running_tunnels() if n in tunnel.list_profiles()]
+        if not running:
+            self.set_status("No LagLock tunnel is connected.")
+            return
+
+        def work():
+            for n in running:
+                tunnel.disconnect(n)
+
+        def done(_):
+            self._tunnel_running = tunnel.running_tunnels()
+            self._tunnel_stats = None
+            self.render_tunnels()
+            self.set_status("Tunnel off: back to your normal internet.")
+        self.run_bg(work, done, "Disconnecting…")
+
+    def ping_tunnel(self):
+        name = self.selected_tunnel()
+        if not name:
+            return
+        target = self.cfg["tunnels"].get(name, {}).get("ping", "")
+        if not target:
+            try:
+                target = tunnel.default_ping_target(tunnel.parse_conf(tunnel.read_profile(name)))
+            except (OSError, tunnel.TunnelError):
+                target = ""
+        if name not in self._tunnel_running:
+            self.lbl_ping.configure(text="Connect first: the test pings your server through the tunnel.",
+                                    foreground=WARN)
+            return
+        self.lbl_ping.configure(text=f"Pinging {target} 10×…", foreground="#6b7280")
+
+        def done(r):
+            if not r["times"]:
+                self.lbl_ping.configure(text=f"No answer from {target}. Check the ping address (Edit…) or "
+                                             "the server.", foreground=BAD)
+            else:
+                self.lbl_ping.configure(
+                    text=f"{r['avg']} ms avg (min {r['min']}, max {r['max']}), "
+                         f"{r['lost']}/{r['sent']} lost", foreground=OK if r["lost"] == 0 else WARN)
+        self.run_bg(lambda: tunnel.ping(target), done, "Testing ping…", exclusive=False)
+
+    def install_wireguard(self, then=None):
+        def done(_):
+            self._show_tunnel_detail()
+            self.set_status("WireGuard installed.")
+            if then:
+                then()
+        if subprocess.run(["where", "winget"], capture_output=True, shell=True).returncode != 0:
+            webbrowser.open(tunnel.WIREGUARD_DOWNLOAD)
+            return
+        self.run_bg(tunnel.install_wireguard, done, "Installing WireGuard (1-2 minutes)…")
 
     # ---------------------------------------------------------- boost
 
@@ -611,6 +1135,9 @@ class LagLockApp:
 
         def work():
             allowed = games.allowed_for(game, mode, self.cfg["always_allow"])
+            wg = tunnel.wireguard_exe()
+            if wg:  # a game tunnel's encrypted packets are sent by wireguard.exe
+                allowed.append(wg)
             previous = firewall.gaming_on(allowed, state["previous"] if state["active"] else None)
             return len(allowed), previous
 
@@ -1105,6 +1632,7 @@ class LagLockApp:
         self.root.after(100, self._poll_results)
 
     _rates = {}
+    _ticks = 0
 
     def _tick(self):
         """Every 2 s: refresh the app list and live speeds."""
@@ -1120,6 +1648,9 @@ class LagLockApp:
             self.render_apps()
         self.run_bg(self._scan_net_apps, done, self.status.cget("text"), exclusive=False)
         self.update_labels()
+        self._ticks += 1
+        if self._ticks % 2 == 1:  # every 4 s: tunnel status
+            self._refresh_tunnel_state()
         self.root.after(2000, self._tick)
 
     def update_labels(self):
