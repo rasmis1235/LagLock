@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0 - 2026-12-08
+
+- **Bulk edit** for *Settings → Always allowed in gaming modes*: paste a whole list of program paths at once, one per line (quotes, blank lines and `#` comments are ignored, `%VARIABLES%` are expanded, duplicates removed, missing paths flagged before saving)
+
 ## 1.1.0 - 2026-12-08
 
 - Standalone **LagLock.exe** download (no Python needed), built automatically by GitHub Actions
