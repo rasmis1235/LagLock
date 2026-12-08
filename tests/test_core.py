@@ -8,8 +8,9 @@ import shutil
 import tempfile
 import unittest
 
-from laglock import firewall, games
-from laglock.app import fmt_limit, fmt_rate, parse_path_list, version_tuple
+from laglock import firewall, games, updater
+from laglock.app import fmt_limit, fmt_rate, parse_path_list
+from laglock.updater import version_tuple
 from laglock.config import Config
 from laglock.shaper import HAVE_WINDIVERT, Shaper
 
@@ -135,6 +136,50 @@ class FormatTest(unittest.TestCase):
                          [os.path.normpath("C:\\Apps\\One.exe"), os.path.normpath("C:/Apps/two.exe"),
                           os.path.normpath("C:\\Apps\\Three.exe")])
         self.assertEqual(parse_path_list(""), [])
+
+
+class UpdaterTest(TempDirTest):
+    def release(self, tag="v9.0.0", digest="sha256:" + "ab" * 32, **extra):
+        r = {"tag_name": tag, "html_url": "https://example/rel",
+             "assets": [{"name": "LagLock.exe", "browser_download_url": "https://example/LagLock.exe",
+                         "size": 10, "digest": digest}]}
+        r.update(extra)
+        return r
+
+    def test_pick_update(self):
+        u = updater.pick_update(self.release(), current="1.2.0")
+        self.assertEqual((u["version"], u["sha256"], u["size"]), ("9.0.0", "ab" * 32, 10))
+        self.assertIsNone(updater.pick_update(self.release("v1.2.0"), current="1.2.0"))
+        self.assertIsNone(updater.pick_update(self.release("v1.1.9"), current="1.2.0"))
+        self.assertIsNone(updater.pick_update(self.release(prerelease=True), current="1.2.0"))
+        self.assertEqual(updater.pick_update(self.release(digest=None), current="1.2.0")["sha256"], "")
+        self.assertIsNone(updater.pick_update({"tag_name": "v9.0.0", "assets": []}, current="1.2.0"))
+
+    def test_verify(self):
+        path = self.touch("new.exe")
+        with open(path, "wb") as f:
+            f.write(b"MZ12345678")
+        good = {"size": 10, "sha256": updater.sha256_file(path)}
+        updater.verify(path, good)
+        with self.assertRaises(updater.UpdateError):
+            updater.verify(path, dict(good, sha256="00" * 32))
+        with self.assertRaises(updater.UpdateError):
+            updater.verify(path, dict(good, size=11))
+        with self.assertRaises(updater.UpdateError):
+            updater.download({"url": "https://example/x", "sha256": ""}, path)
+
+    def test_swap_in(self):
+        target, new = self.touch("LagLock.exe"), self.touch("LagLock.exe.new")
+        with open(target, "w") as f:
+            f.write("old")
+        with open(new, "w") as f:
+            f.write("new")
+        updater.swap_in(new, target)
+        with open(target) as f:
+            self.assertEqual(f.read(), "new")
+        with open(target + ".old") as f:
+            self.assertEqual(f.read(), "old")
+        self.assertFalse(os.path.exists(new))
 
 
 class FirewallTest(unittest.TestCase):

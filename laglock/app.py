@@ -4,13 +4,11 @@ Copyright 2026 Rasmi Ranjan Sahoo. Licensed under the Apache License 2.0.
 """
 
 import ctypes
-import json
 import os
 import queue
 import subprocess
 import threading
 import tkinter as tk
-import urllib.request
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
@@ -19,9 +17,11 @@ try:
 except ImportError:
     psutil = None
 
-from . import APP_NAME, AUTHOR, REPO, REPO_URL, __version__, firewall, games
+from . import APP_NAME, AUTHOR, REPO_URL, __version__, firewall, games, updater
 from .config import CONFIG_DIR, Config
 from .shaper import HAVE_WINDIVERT, Shaper
+
+UPDATE_EVERY_MS = 6 * 60 * 60 * 1000  # while open, look for a new version every 6 hours
 
 MODE_LABELS = {
     "squad": "Squad mode (game + Discord + browser)",
@@ -43,14 +43,6 @@ def is_admin():
 
 def asset(name):
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", name)
-
-
-def version_tuple(text):
-    parts = []
-    for piece in str(text).split("."):
-        digits = "".join(ch for ch in piece if ch.isdigit())
-        parts.append(int(digits) if digits else 0)
-    return tuple(parts)
 
 
 def fmt_rate(bps):
@@ -139,6 +131,88 @@ class BulkEditDialog(tk.Toplevel):
         self.destroy()
 
 
+def running_programs():
+    """Return {exe path: online} for every running program whose path can be read."""
+    if not psutil:
+        return {}
+    online = set()
+    try:
+        online = {c.pid for c in psutil.net_connections(kind="inet") if c.pid and c.raddr}
+    except (psutil.Error, OSError):
+        pass
+    found = {}
+    for p in psutil.process_iter(["exe"]):
+        exe = p.info.get("exe")
+        if exe:
+            found[exe] = found.get(exe, False) or p.pid in online
+    return found
+
+
+class RunningAppsDialog(tk.Toplevel):
+    """Pick one or more running programs. Apps using the internet right now are listed first."""
+
+    def __init__(self, parent, title, skip=()):
+        super().__init__(parent)
+        self.title(title)
+        self.transient(parent)
+        self.geometry("820x480")
+        self.minsize(520, 300)
+        self.result = None
+        skip = {os.path.normcase(p) for p in skip}
+        self.items = sorted(((exe, on) for exe, on in running_programs().items()
+                             if os.path.normcase(exe) not in skip),
+                            key=lambda it: (not it[1], os.path.basename(it[0]).lower()))
+
+        body = ttk.Frame(self, padding=16)
+        body.pack(fill="both", expand=True)
+        top = ttk.Frame(body)
+        top.pack(fill="x")
+        ttk.Label(top, style="Muted.TLabel",
+                  text="Select one or more (Ctrl/Shift+click). ● = using the internet now.").pack(side="left")
+        self.filter_var = tk.StringVar()
+        self.filter_var.trace_add("write", lambda *a: self._render())
+        search = ttk.Entry(top, textvariable=self.filter_var, width=24)
+        search.pack(side="right")
+        ttk.Label(top, text="Search ", style="Muted.TLabel").pack(side="right")
+
+        box = ttk.Frame(body)
+        box.pack(fill="both", expand=True, pady=8)
+        self.tv = ttk.Treeview(box, columns=("name", "path"), show="headings", selectmode="extended")
+        self.tv.heading("name", text="Program")
+        self.tv.heading("path", text="Path")
+        self.tv.column("name", width=200, stretch=False)
+        self.tv.column("path", width=560)
+        ys = ttk.Scrollbar(box, orient="vertical", command=self.tv.yview)
+        self.tv.configure(yscrollcommand=ys.set)
+        self.tv.pack(side="left", fill="both", expand=True)
+        ys.pack(side="left", fill="y")
+        self.tv.bind("<Double-1>", lambda e: self._ok())
+
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="Add selected", style="Accent.TButton", command=self._ok).pack(
+            side="right", padx=6)
+        self.bind("<Escape>", lambda e: self.destroy())
+        self._render()
+        search.focus_set()
+        self.grab_set()
+
+    def _render(self):
+        needle = self.filter_var.get().strip().lower()
+        self.tv.delete(*self.tv.get_children())
+        for exe, online in self.items:
+            if needle and needle not in exe.lower():
+                continue
+            self.tv.insert("", "end", iid=exe, values=(("● " if online else "   ") + os.path.basename(exe), exe))
+        if not self.items:
+            self.tv.insert("", "end", iid="-", values=("", "No running programs found (psutil missing?)"))
+
+    def _ok(self):
+        self.result = [i for i in self.tv.selection() if i != "-"]
+        self.destroy()
+
+
 class LimitDialog(tk.Toplevel):
     """Asks for download/upload limits in KB/s."""
 
@@ -213,6 +287,7 @@ class LagLockApp:
         self._tick()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(300, self._check_leftover_gaming)
+        root.after(800, self._startup_install_and_update)
 
     # -------------------------------------------------------------- look
 
@@ -598,14 +673,21 @@ class LagLockApp:
                        "voice app or a stream tool).").pack(anchor="w")
         frame = ttk.Frame(tab)
         frame.pack(fill="x", pady=6)
-        self.lb_allow = tk.Listbox(frame, height=6, activestyle="none")
+        self.lb_allow = tk.Listbox(frame, height=8, activestyle="none", selectmode="extended")
         self.lb_allow.pack(side="left", fill="x", expand=True)
         btns = ttk.Frame(frame)
         btns.pack(side="left", padx=8, anchor="n")
         ttk.Button(btns, text="Add…", command=self.add_always).pack(fill="x")
+        ttk.Button(btns, text="From running…", command=self.add_always_running).pack(fill="x", pady=(4, 0))
         ttk.Button(btns, text="Remove", command=self.remove_always).pack(fill="x", pady=4)
         ttk.Button(btns, text="Bulk edit…", command=self.bulk_edit_always).pack(fill="x")
         self._render_always()
+
+        ttk.Separator(tab).pack(fill="x", pady=14)
+        ttk.Label(tab, text="Updates", style="Title.TLabel").pack(anchor="w")
+        self.auto_update_var = tk.BooleanVar(value=self.cfg["auto_update"])
+        ttk.Checkbutton(tab, text="Update LagLock automatically (checks GitHub when it starts and every 6 hours)",
+                        variable=self.auto_update_var, command=self._toggle_auto_update).pack(anchor="w", pady=4)
 
         ttk.Separator(tab).pack(fill="x", pady=14)
         ttk.Label(tab, text="Clean up", style="Title.TLabel").pack(anchor="w")
@@ -633,6 +715,16 @@ class LagLockApp:
             self.cfg["always_allow"].append(os.path.normpath(path))
             self.cfg.save()
             self._render_always()
+
+    def add_always_running(self):
+        dlg = RunningAppsDialog(self.root, "Always allowed - pick running programs", self.cfg["always_allow"])
+        self.root.wait_window(dlg)
+        if not dlg.result:
+            return
+        self.cfg["always_allow"].extend(os.path.normpath(p) for p in dlg.result)
+        self.cfg.save()
+        self._render_always()
+        self.set_status(f"Added {len(dlg.result)} program(s) to Always allowed.")
 
     def bulk_edit_always(self):
         dlg = BulkEditDialog(self.root, "Always allowed - bulk edit", self.cfg["always_allow"])
@@ -697,24 +789,104 @@ class LagLockApp:
         ttk.Button(row, text="Report a problem",
                    command=lambda: webbrowser.open(REPO_URL + "/issues/new/choose")).pack(side="left", padx=6)
         ttk.Button(row, text="Check for updates", command=self.check_updates).pack(side="left")
+        if updater.FROZEN and not updater.is_installed():
+            ttk.Button(row, text="Install on this PC", command=self.install_app).pack(side="left", padx=6)
+        elif updater.is_installed():
+            ttk.Label(row, text=f"Installed in {updater.INSTALL_DIR}", style="Muted.TLabel").pack(
+                side="left", padx=10)
         return tab
 
-    def check_updates(self):
+    # ------------------------------------------------- install / update
+
+    def _startup_install_and_update(self):
+        updater.clean_leftovers()
+        updater.refresh_registration()
+        if updater.FROZEN and not updater.is_installed() and not self.cfg["install_asked"]:
+            self.cfg["install_asked"] = True
+            self.cfg.save()
+            if messagebox.askyesno(
+                    APP_NAME, "Install LagLock on this PC?\n\nIt gets a Start menu and desktop shortcut, shows "
+                              "up in Windows \"Installed apps\" and updates itself.\n\n"
+                              "(You can also do this later from the About tab.)", parent=self.root):
+                self.install_app()
+                return
+        self._auto_update()
+
+    def install_app(self):
+        def done(exe):
+            messagebox.showinfo(APP_NAME, f"LagLock is installed in\n{updater.INSTALL_DIR}\n\n"
+                                          "It will now open from there. You can delete the file you "
+                                          "downloaded.", parent=self.root)
+            if updater.launch(exe):
+                self._quit()
+        self.run_bg(updater.install, done, "Installing LagLock…")
+
+    def _toggle_auto_update(self):
+        self.cfg["auto_update"] = bool(self.auto_update_var.get())
+        self.cfg.save()
+        if self.cfg["auto_update"]:
+            self._auto_update(schedule=False)
+
+    _update_job = None
+    _updated_to = None
+
+    def _auto_update(self, schedule=True):
+        """Look for a new version in the background and install it without asking."""
+        if schedule:
+            self._update_job = self.root.after(UPDATE_EVERY_MS, self._auto_update)
+        if not (updater.FROZEN and self.cfg["auto_update"]) or self._updated_to:
+            return
+
         def work():
-            req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
-                                         headers={"User-Agent": f"{APP_NAME}/{__version__}"})
-            with urllib.request.urlopen(req, timeout=10) as r:
-                return json.load(r)
+            try:
+                update = updater.pick_update(updater.fetch_latest())
+                if update:
+                    updater.update_self(update)
+                return update
+            except Exception:
+                return None  # offline, blocked by a gaming mode, GitHub down: try again later
+
+        def done(update):
+            if update:
+                self._installed_update(update)
+        self.run_bg(work, done, self.status.cget("text"), exclusive=False)
+
+    def _installed_update(self, update):
+        self._updated_to = update["version"]
+        updater.refresh_registration()
+        self.set_status(f"Updated to {update['version']}. Restart LagLock to use it.")
+        if self.cfg["gaming"]["active"]:
+            return  # don't interrupt a game; the new version starts next time
+        if messagebox.askyesno(APP_NAME, f"LagLock {update['version']} was installed "
+                                         f"(you are running {__version__}).\n\nRestart now?", parent=self.root):
+            self.restart()
+
+    def restart(self):
+        if updater.launch(updater.current_exe()):
+            self._quit()
+
+    def check_updates(self):
+        if self._updated_to:
+            self._installed_update({"version": self._updated_to})
+            return
+
+        def work():
+            return updater.fetch_latest()
 
         def done(release):
-            latest = str(release.get("tag_name", "")).lstrip("v")
-            if latest and version_tuple(latest) > version_tuple(__version__):
-                if messagebox.askyesno(APP_NAME, f"Version {latest} is available (you have {__version__}).\n\n"
-                                                 "Open the download page?", parent=self.root):
-                    webbrowser.open(release.get("html_url", REPO_URL + "/releases"))
-                self.set_status(f"Update available: {latest}")
-            else:
+            update = updater.pick_update(release)
+            if not update:
                 self.set_status(f"You have the latest version ({__version__}).")
+                messagebox.showinfo(APP_NAME, f"You have the latest version ({__version__}).", parent=self.root)
+                return
+            if not updater.FROZEN:
+                self.set_status(f"Update available: {update['version']}")
+                if messagebox.askyesno(APP_NAME, f"Version {update['version']} is available (you have "
+                                                 f"{__version__}).\n\nOpen the download page?", parent=self.root):
+                    webbrowser.open(update["page"] or REPO_URL + "/releases")
+                return
+            self.run_bg(lambda: updater.update_self(update), lambda _: self._installed_update(update),
+                        f"Downloading LagLock {update['version']}…")
         self.run_bg(work, done, "Checking for updates…", exclusive=False)
 
     # ------------------------------------------------------- plumbing
@@ -815,6 +987,8 @@ class LagLockApp:
         self._quit()
 
     def _quit(self):
+        if self._update_job:
+            self.root.after_cancel(self._update_job)
         self.shaper.stop()
         self.root.destroy()
 

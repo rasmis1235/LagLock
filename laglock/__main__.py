@@ -44,6 +44,28 @@ def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     admin = is_admin()
 
+    if "--uninstall-app" in args:  # from Windows "Installed apps"
+        if not admin:
+            say("Run this as administrator.")
+            return 1
+        if ctypes.windll.user32.MessageBoxW(
+                None, "Uninstall LagLock?\n\nThis removes every LagLock firewall rule, the shortcuts and the "
+                      "program. Your settings stay in %APPDATA%\\LagLock.", APP_NAME, 0x24) != 6:  # 6 = Yes
+            return 0
+        from . import firewall, updater
+        from .config import Config
+        try:
+            firewall.remove_everything()
+        except Exception as exc:  # still remove the program
+            say(f"Could not remove the firewall rules: {exc}")
+        cfg = Config()
+        cfg["blocked"] = {}
+        cfg["gaming"] = {"active": False, "mode": None, "game": None, "previous": {}}
+        cfg.save()
+        updater.uninstall()
+        say("LagLock was uninstalled.")
+        return 0
+
     if "--restore" in args or "--uninstall" in args:
         if not admin:
             say("Run this as administrator.")

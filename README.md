@@ -46,7 +46,11 @@ Windows updates, OneDrive, browsers and launchers download in the background whi
 
 ## Download
 
-**[⬇ LagLock.exe from the latest release](https://github.com/rasmis1235/LagLock/releases/latest)**. One file, nothing to install, no Python needed.
+**[⬇ LagLock.exe from the latest release](https://github.com/rasmis1235/LagLock/releases/latest)**. One file, no Python needed.
+
+The first time it opens, LagLock offers to **install itself**: it copies itself to `%LOCALAPPDATA%\Programs\LagLock`, adds Start menu and desktop shortcuts and appears in Windows **Settings → Apps → Installed apps**, where you can uninstall it like any other program. You can say no and keep using the single file, or install later from the **About** tab.
+
+**Automatic updates:** LagLock checks GitHub for a new release when it starts and every 6 hours. A new `LagLock.exe` is downloaded, checked against the SHA-256 checksum GitHub publishes for it and swapped in; restart LagLock to use it (it asks, except during a gaming mode). Turn this off under **Settings → Updates**.
 
 Windows asks for administrator rights when it starts: LagLock needs them to change firewall rules and to limit speed. Because the exe is new and not code-signed, Windows SmartScreen may warn you. Click **More info → Run anyway**, or build it yourself from source (below).
 
@@ -69,7 +73,7 @@ Speed limits are active while LagLock is open.
 2. Click **🎧 Squad mode** (game + Discord + browsers) or **🎯 Focus mode** (game only).
 3. When you are done, click **⏹ Back to normal**.
 
-Need one more program online while gaming, such as OBS or a voice app? Add it under **Settings → Always allowed in gaming modes**.
+Need one more program online while gaming, such as OBS or a voice app? Add it under **Settings → Always allowed in gaming modes**: **Add…** to browse for an exe, **From running…** to pick programs that are open right now (ones using the internet are marked ●), or **Bulk edit…** to paste a whole list of paths, one per line.
 
 ## Run from source
 

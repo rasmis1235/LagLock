@@ -19,6 +19,10 @@ DEFAULTS = {
     "hidden_games": [],
     # extra exe paths always allowed in gaming modes
     "always_allow": [],
+    # download and install new versions of LagLock.exe by itself
+    "auto_update": True,
+    # already asked whether to install LagLock.exe on this PC
+    "install_asked": False,
     # gaming mode state, kept so a crash can be undone on next start
     "gaming": {"active": False, "mode": None, "game": None, "previous": {}},
 }

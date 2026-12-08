@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0 - 2026-12-08
+
+- **Install like a normal app**: on first start LagLock offers to install itself to `%LOCALAPPDATA%\Programs\LagLock` with Start menu and desktop shortcuts and an entry in Windows *Installed apps* (uninstalling there also removes every LagLock firewall rule)
+- **Automatic updates**: checks the latest GitHub release at start and every 6 hours, downloads `LagLock.exe`, verifies its SHA-256 and swaps it in; restart to use it. Can be turned off in *Settings → Updates*
+- *About → Check for updates* now installs the update instead of opening the download page
+- **From running…** in *Settings → Always allowed*: pick programs that are open right now, ones using the internet listed first
+
 ## 1.2.0 - 2026-12-08
 
 - **Bulk edit** for *Settings → Always allowed in gaming modes*: paste a whole list of program paths at once, one per line (quotes, blank lines and `#` comments are ignored, `%VARIABLES%` are expanded, duplicates removed, missing paths flagged before saving)
