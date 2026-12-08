@@ -1,11 +1,17 @@
-"""LagLock main window (tkinter)."""
+"""LagLock main window (tkinter).
+
+Copyright 2026 Rasmi Ranjan Sahoo. Licensed under the Apache License 2.0.
+"""
 
 import ctypes
+import json
 import os
 import queue
 import subprocess
 import threading
 import tkinter as tk
+import urllib.request
+import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 try:
@@ -13,7 +19,7 @@ try:
 except ImportError:
     psutil = None
 
-from . import APP_NAME, __version__, firewall, games
+from . import APP_NAME, AUTHOR, REPO, REPO_URL, __version__, firewall, games
 from .config import CONFIG_DIR, Config
 from .shaper import HAVE_WINDIVERT, Shaper
 
@@ -33,6 +39,18 @@ def is_admin():
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         return False
+
+
+def asset(name):
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", name)
+
+
+def version_tuple(text):
+    parts = []
+    for piece in str(text).split("."):
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
 
 
 def fmt_rate(bps):
@@ -137,6 +155,7 @@ class LagLockApp:
         s.configure("Title.TLabel", font=("Segoe UI Semibold", 13))
         s.configure("Brand.TLabel", font=("Segoe UI", 20, "bold"), foreground=ACCENT)
         s.configure("Muted.TLabel", foreground="#6b7280")
+        s.configure("Link.TLabel", foreground=ACCENT)
         s.configure("Status.TLabel", font=("Segoe UI Semibold", 10))
         s.configure("Treeview", rowheight=26, font=base)
         s.configure("Treeview.Heading", font=("Segoe UI Semibold", 10))
@@ -165,9 +184,15 @@ class LagLockApp:
         nb.add(self._build_gaming(nb), text="  Gaming mode  ")
         nb.add(self._build_apps(nb), text="  Apps  ")
         nb.add(self._build_settings(nb), text="  Settings  ")
+        nb.add(self._build_about(nb), text="  About  ")
 
-        self.status = ttk.Label(self.root, padding=(16, 4), style="Muted.TLabel", text="Ready.")
-        self.status.pack(fill="x", side="bottom")
+        footer = ttk.Frame(self.root, padding=(16, 2, 16, 6))
+        footer.pack(fill="x", side="bottom")
+        credit = ttk.Label(footer, text=f"{APP_NAME} by {AUTHOR}", style="Link.TLabel", cursor="hand2")
+        credit.pack(side="right")
+        credit.bind("<Button-1>", lambda e: webbrowser.open(REPO_URL))
+        self.status = ttk.Label(footer, style="Muted.TLabel", text="Ready.")
+        self.status.pack(side="left", fill="x", expand=True)
 
     # ------------------------------------------------------- gaming tab
 
@@ -558,6 +583,57 @@ class LagLockApp:
             self.set_status("All LagLock firewall rules removed.")
         self.run_bg(firewall.remove_everything, done, "Removing rules…")
 
+    # -------------------------------------------------------- about tab
+
+    def _build_about(self, parent):
+        tab = ttk.Frame(parent, padding=24)
+        top = ttk.Frame(tab)
+        top.pack(anchor="w")
+        try:
+            self._logo = tk.PhotoImage(file=asset("laglock-256.png")).subsample(3, 3)
+            ttk.Label(top, image=self._logo).pack(side="left", padx=(0, 18))
+        except tk.TclError:
+            pass
+        text = ttk.Frame(top)
+        text.pack(side="left")
+        ttk.Label(text, text=APP_NAME, style="Brand.TLabel").pack(anchor="w")
+        ttk.Label(text, text=f"Version {__version__}", style="Muted.TLabel").pack(anchor="w")
+        ttk.Label(text, text=f"Created by {AUTHOR}", style="Title.TLabel").pack(anchor="w", pady=(6, 0))
+
+        ttk.Label(tab, wraplength=640, justify="left", text=(
+            "Free, open-source internet control for Windows gamers: block apps, limit their speed and "
+            "keep everything except your game offline while you play.")).pack(anchor="w", pady=(18, 8))
+        ttk.Label(tab, wraplength=640, justify="left", style="Muted.TLabel", text=(
+            "Licensed under the Apache License 2.0. If you use, fork or redistribute LagLock, keep the "
+            f"NOTICE file and credit the author: \"Based on LagLock by {AUTHOR}\".")).pack(anchor="w")
+
+        row = ttk.Frame(tab)
+        row.pack(anchor="w", pady=16)
+        ttk.Button(row, text="⭐ Star on GitHub", style="Accent.TButton",
+                   command=lambda: webbrowser.open(REPO_URL)).pack(side="left")
+        ttk.Button(row, text="Report a problem",
+                   command=lambda: webbrowser.open(REPO_URL + "/issues/new/choose")).pack(side="left", padx=6)
+        ttk.Button(row, text="Check for updates", command=self.check_updates).pack(side="left")
+        return tab
+
+    def check_updates(self):
+        def work():
+            req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                         headers={"User-Agent": f"{APP_NAME}/{__version__}"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.load(r)
+
+        def done(release):
+            latest = str(release.get("tag_name", "")).lstrip("v")
+            if latest and version_tuple(latest) > version_tuple(__version__):
+                if messagebox.askyesno(APP_NAME, f"Version {latest} is available (you have {__version__}).\n\n"
+                                                 "Open the download page?", parent=self.root):
+                    webbrowser.open(release.get("html_url", REPO_URL + "/releases"))
+                self.set_status(f"Update available: {latest}")
+            else:
+                self.set_status(f"You have the latest version ({__version__}).")
+        self.run_bg(work, done, "Checking for updates…", exclusive=False)
+
     # ------------------------------------------------------- plumbing
 
     def _need_admin(self):
@@ -665,6 +741,14 @@ def run(admin):
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
+    try:  # own taskbar icon instead of Python's
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("RasmiRanjanSahoo.LagLock")
+    except Exception:
+        pass
     root = tk.Tk()
+    try:
+        root.iconbitmap(default=asset("laglock.ico"))
+    except tk.TclError:
+        pass
     LagLockApp(root, admin)
     root.mainloop()

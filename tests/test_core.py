@@ -1,0 +1,142 @@
+"""Unit tests for the parts of LagLock that run without admin rights.
+
+Run with:  python -m unittest discover -s tests
+"""
+
+import os
+import shutil
+import tempfile
+import unittest
+
+from laglock import firewall, games
+from laglock.app import fmt_limit, fmt_rate, version_tuple
+from laglock.config import Config
+from laglock.shaper import HAVE_WINDIVERT, Shaper
+
+
+class TempDirTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="laglock-test-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def touch(self, *parts):
+        path = os.path.join(self.tmp, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "wb").close()
+        return path
+
+
+class ConfigTest(TempDirTest):
+    def test_round_trip(self):
+        path = os.path.join(self.tmp, "sub", "config.json")
+        cfg = Config(path)
+        cfg["limits"]["chrome.exe"] = {"down": 500, "up": 100}
+        cfg["blocked"][r"C:\x\app.exe"] = "app.exe"
+        cfg.save()
+        again = Config(path)
+        self.assertEqual(again["limits"]["chrome.exe"], {"down": 500, "up": 100})
+        self.assertIn(r"C:\x\app.exe", again["blocked"])
+        self.assertFalse(again["gaming"]["active"])
+
+    def test_broken_file_falls_back_to_defaults(self):
+        path = os.path.join(self.tmp, "config.json")
+        with open(path, "w") as f:
+            f.write("{not json")
+        self.assertEqual(Config(path)["limits"], {})
+
+    def test_wrong_types_are_ignored(self):
+        path = os.path.join(self.tmp, "config.json")
+        with open(path, "w") as f:
+            f.write('{"limits": [], "blocked": {"a": "b"}}')
+        cfg = Config(path)
+        self.assertEqual(cfg["limits"], {})
+        self.assertEqual(cfg["blocked"], {"a": "b"})
+
+
+class GamesTest(TempDirTest):
+    def test_collect_exes_skips_steamapps(self):
+        self.touch("Steam", "steam.exe")
+        self.touch("Steam", "bin", "helper.exe")
+        self.touch("Steam", "steamapps", "common", "Game", "game.exe")
+        self.touch("Steam", "readme.txt")
+        found = {os.path.basename(p) for p in games.collect_exes([os.path.join(self.tmp, "Steam")])}
+        self.assertEqual(found, {"steam.exe", "helper.exe"})
+
+    def test_focus_mode_has_game_and_launcher_only(self):
+        game_exe = self.touch("Game", "Game.exe")
+        launcher_exe = self.touch("Launcher", "launcher.exe")
+        game = {"name": "Game", "folders": [os.path.dirname(game_exe)],
+                "launchers": [os.path.dirname(launcher_exe)]}
+        allowed = games.allowed_for(game, "focus")
+        self.assertIn(os.path.normpath(game_exe), allowed)
+        self.assertIn(os.path.normpath(launcher_exe), allowed)
+        self.assertEqual(len(allowed), len({p.lower() for p in allowed}), "no duplicates")
+
+    def test_always_allow_is_added_when_file_exists(self):
+        game_exe = self.touch("Game", "Game.exe")
+        extra = self.touch("Tools", "obs64.exe")
+        game = {"name": "Game", "folders": [os.path.dirname(game_exe)], "launchers": []}
+        allowed = games.allowed_for(game, "focus", [extra, os.path.join(self.tmp, "missing.exe")])
+        self.assertIn(os.path.normpath(extra), allowed)
+        self.assertNotIn(os.path.join(self.tmp, "missing.exe"), allowed)
+
+    def test_vdf_parsing(self):
+        text = '"libraryfolders"\n{\n "0" { "path" "C:\\\\Program Files (x86)\\\\Steam" }\n' \
+               ' "1" { "path" "D:\\\\SteamLibrary" }\n}'
+        self.assertEqual(games._vdf_values(text, "path"),
+                         [r"C:\Program Files (x86)\Steam", r"D:\SteamLibrary"])
+
+    def test_custom_and_hidden_games(self):
+        folder = os.path.dirname(self.touch("MyGame", "my.exe"))
+        result = games.scan_all(custom=[{"name": "My Test Game", "folders": [folder]}])
+        self.assertIn("My Test Game", [g["name"] for g in result])
+        result = games.scan_all(custom=[{"name": "My Test Game", "folders": [folder]}],
+                                hidden=["my test game"])
+        self.assertNotIn("My Test Game", [g["name"] for g in result])
+
+
+class ShaperTest(unittest.TestCase):
+    def test_filter_text(self):
+        flt = Shaper._filter_for([("tcp", 50001), ("udp", 60002)])
+        self.assertEqual(flt, "not loopback and (tcp.SrcPort == 50001 or tcp.DstPort == 50001 or "
+                              "udp.SrcPort == 60002 or udp.DstPort == 60002)")
+
+    @unittest.skipUnless(HAVE_WINDIVERT, "pydivert not installed")
+    def test_filter_compiles(self):
+        import pydivert
+        keys = [("tcp", 50000 + i) for i in range(25)] + [("udp", 60000 + i) for i in range(25)]
+        ok, _, msg = pydivert.WinDivert.check_filter(Shaper._filter_for(keys))
+        self.assertTrue(ok, msg)
+
+    def test_set_limits_converts_and_drops_zero(self):
+        s = Shaper()
+        s.set_limits({"Chrome.exe": {"down": 100, "up": 0}, "idle.exe": {"down": 0, "up": 0}})
+        self.assertEqual(s.limits, {"chrome.exe": (100 * 1024, 0)})
+
+
+class FormatTest(unittest.TestCase):
+    def test_rates_and_limits(self):
+        self.assertEqual(fmt_rate(0), "")
+        self.assertEqual(fmt_rate(2048), "2 KB/s")
+        self.assertEqual(fmt_rate(3 * 1024 * 1024), "3.0 MB/s")
+        self.assertEqual(fmt_limit(0), "-")
+        self.assertEqual(fmt_limit(500), "500 KB/s")
+        self.assertEqual(fmt_limit(2048), "2 MB/s")
+
+    def test_version_compare(self):
+        self.assertGreater(version_tuple("1.10.0"), version_tuple("1.9.3"))
+        self.assertEqual(version_tuple("v1.1.0"), (1, 1, 0))
+
+
+class FirewallTest(unittest.TestCase):
+    def test_rule_ids_are_stable_and_case_insensitive(self):
+        a = firewall._rule_id(r"C:\Games\Game.exe")
+        self.assertEqual(a, firewall._rule_id(r"c:\games\game.EXE"))
+        self.assertNotEqual(a, firewall._rule_id(r"C:\Games\Other.exe"))
+        self.assertTrue(a.startswith("LagLock-B-"))
+
+
+if __name__ == "__main__":
+    unittest.main()

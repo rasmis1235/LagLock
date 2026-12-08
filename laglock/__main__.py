@@ -14,13 +14,28 @@ def is_admin():
         return False
 
 
+FROZEN = getattr(sys, "frozen", False)  # running as LagLock.exe
+
+
+def say(text):
+    """Print, or show a message box when there is no console (LagLock.exe)."""
+    if FROZEN or sys.stdout is None:
+        ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, 0x40)
+    else:
+        print(text)
+
+
 def relaunch_as_admin(args):
-    exe = sys.executable
-    pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
-    if os.path.isfile(pythonw):
-        exe = pythonw
-    workdir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    params = " ".join(["-m", "laglock"] + [f'"{a}"' for a in args])
+    quoted = [f'"{a}"' for a in args]
+    if FROZEN:
+        exe, workdir, params = sys.executable, os.path.dirname(sys.executable), " ".join(quoted)
+    else:
+        exe = sys.executable
+        pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.path.isfile(pythonw):
+            exe = pythonw
+        workdir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        params = " ".join(["-m", "laglock"] + quoted)
     rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, workdir, 1)
     return rc > 32  # ShellExecute returns > 32 on success
 
@@ -31,7 +46,7 @@ def main(argv=None):
 
     if "--restore" in args or "--uninstall" in args:
         if not admin:
-            print("Run this from an administrator terminal.")
+            say("Run this as administrator.")
             return 1
         from . import firewall
         from .config import Config
@@ -39,10 +54,10 @@ def main(argv=None):
         if "--uninstall" in args:
             firewall.remove_everything()
             cfg["blocked"] = {}
-            print("Removed every LagLock rule.")
+            say("Removed every LagLock rule.")
         else:
             firewall.gaming_off(cfg["gaming"].get("previous"))
-            print("Gaming mode off. All apps can use the internet again.")
+            say("Gaming mode off. All apps can use the internet again.")
         cfg["gaming"] = {"active": False, "mode": None, "game": None, "previous": {}}
         cfg.save()
         return 0

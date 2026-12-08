@@ -1,0 +1,46 @@
+name: Test and build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Test
+        run: python -m unittest discover -s tests -v
+
+      - name: Build LagLock.exe
+        shell: cmd
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin
+          --name LagLock --icon laglock\assets\laglock.ico
+          --add-data "laglock\assets;laglock\assets" --add-data "LICENSE;." --add-data "NOTICE;."
+          --collect-all pydivert --exclude-module numpy --exclude-module PIL --version-file version_info.txt LagLock.pyw
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LagLock
+          path: dist/LagLock.exe
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/LagLock.exe
+          generate_release_notes: true
