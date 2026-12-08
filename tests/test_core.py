@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from laglock import firewall, games
-from laglock.app import fmt_limit, fmt_rate, version_tuple
+from laglock.app import fmt_limit, fmt_rate, parse_path_list, version_tuple
 from laglock.config import Config
 from laglock.shaper import HAVE_WINDIVERT, Shaper
 
@@ -128,6 +128,13 @@ class FormatTest(unittest.TestCase):
     def test_version_compare(self):
         self.assertGreater(version_tuple("1.10.0"), version_tuple("1.9.3"))
         self.assertEqual(version_tuple("v1.1.0"), (1, 1, 0))
+
+    def test_parse_path_list(self):
+        text = '\n  "C:\\Apps\\One.exe"  \n# a comment\n\nC:/Apps/two.exe\nc:\\apps\\ONE.exe\n\'C:\\Apps\\Three.exe\'\n'
+        self.assertEqual(parse_path_list(text),
+                         [os.path.normpath("C:\\Apps\\One.exe"), os.path.normpath("C:/Apps/two.exe"),
+                          os.path.normpath("C:\\Apps\\Three.exe")])
+        self.assertEqual(parse_path_list(""), [])
 
 
 class FirewallTest(unittest.TestCase):

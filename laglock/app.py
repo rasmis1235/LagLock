@@ -67,6 +67,78 @@ def fmt_limit(kbps):
     return f"{kbps / 1024:g} MB/s" if kbps >= 1024 and kbps % 128 == 0 else f"{kbps} KB/s"
 
 
+def parse_path_list(text):
+    """Turn pasted text (one program per line) into a clean list of paths.
+
+    Blank lines and lines starting with # are skipped, surrounding quotes and
+    spaces are removed, and duplicates (ignoring case) are dropped, keeping order.
+    """
+    paths, seen = [], set()
+    for line in text.splitlines():
+        line = line.strip().strip('"').strip("'").strip()
+        if not line or line.startswith("#"):
+            continue
+        path = os.path.normpath(os.path.expandvars(line))
+        key = path.lower()
+        if key not in seen:
+            seen.add(key)
+            paths.append(path)
+    return paths
+
+
+class BulkEditDialog(tk.Toplevel):
+    """Edit a list of program paths as plain text, one per line."""
+
+    def __init__(self, parent, title, paths):
+        super().__init__(parent)
+        self.title(title)
+        self.transient(parent)
+        self.geometry("760x420")
+        self.minsize(480, 260)
+        self.result = None
+
+        body = ttk.Frame(self, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, style="Muted.TLabel",
+                  text="One program path per line. Paste or type freely. Quotes are removed, "
+                       "lines starting with # are ignored, %VARIABLES% are expanded.").pack(anchor="w")
+
+        box = ttk.Frame(body)
+        box.pack(fill="both", expand=True, pady=8)
+        self.text = tk.Text(box, wrap="none", undo=True, font=("Consolas", 10))
+        ys = ttk.Scrollbar(box, orient="vertical", command=self.text.yview)
+        xs = ttk.Scrollbar(box, orient="horizontal", command=self.text.xview)
+        self.text.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+        self.text.grid(row=0, column=0, sticky="nsew")
+        ys.grid(row=0, column=1, sticky="ns")
+        xs.grid(row=1, column=0, sticky="ew")
+        box.rowconfigure(0, weight=1)
+        box.columnconfigure(0, weight=1)
+        self.text.insert("1.0", "\n".join(paths) + ("\n" if paths else ""))
+
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="Save", style="Accent.TButton", command=self._ok).pack(side="right", padx=6)
+        ttk.Label(buttons, text="Ctrl+S to save", style="Muted.TLabel").pack(side="left")
+        self.bind("<Control-s>", lambda e: self._ok())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.text.focus_set()
+        self.grab_set()
+
+    def _ok(self):
+        paths = parse_path_list(self.text.get("1.0", "end"))
+        missing = [p for p in paths if not os.path.isfile(p)]
+        if missing:
+            shown = "\n".join(missing[:8]) + ("\n…" if len(missing) > 8 else "")
+            if not messagebox.askyesno(
+                    APP_NAME, f"{len(missing)} path(s) were not found on this PC:\n\n{shown}\n\n"
+                              "Save them anyway?", parent=self):
+                return
+        self.result = paths
+        self.destroy()
+
+
 class LimitDialog(tk.Toplevel):
     """Asks for download/upload limits in KB/s."""
 
@@ -532,6 +604,7 @@ class LagLockApp:
         btns.pack(side="left", padx=8, anchor="n")
         ttk.Button(btns, text="Add…", command=self.add_always).pack(fill="x")
         ttk.Button(btns, text="Remove", command=self.remove_always).pack(fill="x", pady=4)
+        ttk.Button(btns, text="Bulk edit…", command=self.bulk_edit_always).pack(fill="x")
         self._render_always()
 
         ttk.Separator(tab).pack(fill="x", pady=14)
@@ -560,6 +633,16 @@ class LagLockApp:
             self.cfg["always_allow"].append(os.path.normpath(path))
             self.cfg.save()
             self._render_always()
+
+    def bulk_edit_always(self):
+        dlg = BulkEditDialog(self.root, "Always allowed - bulk edit", self.cfg["always_allow"])
+        self.root.wait_window(dlg)
+        if dlg.result is None:
+            return
+        self.cfg["always_allow"] = dlg.result
+        self.cfg.save()
+        self._render_always()
+        self.set_status(f"Always allowed list saved: {len(dlg.result)} programs.")
 
     def remove_always(self):
         for i in reversed(self.lb_allow.curselection()):
