@@ -1,0 +1,670 @@
+"""LagLock main window (tkinter)."""
+
+import ctypes
+import os
+import queue
+import subprocess
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
+
+from . import APP_NAME, __version__, firewall, games
+from .config import CONFIG_DIR, Config
+from .shaper import HAVE_WINDIVERT, Shaper
+
+MODE_LABELS = {
+    "squad": "Squad mode (game + Discord + browser)",
+    "focus": "Focus mode (game only)",
+}
+
+ACCENT = "#7c3aed"
+OK = "#15803d"
+WARN = "#b45309"
+BAD = "#b91c1c"
+
+
+def is_admin():
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def fmt_rate(bps):
+    if bps <= 0:
+        return ""
+    if bps >= 1024 * 1024:
+        return f"{bps / 1024 / 1024:.1f} MB/s"
+    return f"{bps / 1024:.0f} KB/s"
+
+
+def fmt_limit(kbps):
+    if not kbps:
+        return "-"
+    return f"{kbps / 1024:g} MB/s" if kbps >= 1024 and kbps % 128 == 0 else f"{kbps} KB/s"
+
+
+class LimitDialog(tk.Toplevel):
+    """Asks for download/upload limits in KB/s."""
+
+    PRESETS = [("Off", 0), ("100 KB/s", 100), ("500 KB/s", 500), ("1 MB/s", 1024),
+               ("2 MB/s", 2048), ("5 MB/s", 5120), ("10 MB/s", 10240)]
+
+    def __init__(self, parent, app_name, down, up):
+        super().__init__(parent)
+        self.title(f"Speed limit - {app_name}")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.result = None
+        self.down = tk.IntVar(value=down)
+        self.up = tk.IntVar(value=up)
+
+        body = ttk.Frame(self, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=app_name, style="Title.TLabel").grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(body, text="0 means no limit.", style="Muted.TLabel").grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=(0, 10))
+
+        for row, (label, var) in enumerate((("Download (KB/s)", self.down), ("Upload (KB/s)", self.up)), start=2):
+            ttk.Label(body, text=label).grid(row=row, column=0, sticky="w", pady=4)
+            ttk.Spinbox(body, from_=0, to=1_000_000, increment=50, textvariable=var, width=12).grid(
+                row=row, column=1, sticky="w", padx=8)
+            box = ttk.Combobox(body, values=[p[0] for p in self.PRESETS], state="readonly", width=10)
+            box.set("Quick pick")
+            box.grid(row=row, column=2)
+            box.bind("<<ComboboxSelected>>",
+                     lambda e, b=box, v=var: v.set(dict(self.PRESETS)[b.get()]))
+
+        buttons = ttk.Frame(body)
+        buttons.grid(row=5, column=0, columnspan=3, sticky="e", pady=(14, 0))
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="Apply", style="Accent.TButton", command=self._ok).pack(side="right", padx=6)
+        self.bind("<Return>", lambda e: self._ok())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.grab_set()
+
+    def _ok(self):
+        try:
+            self.result = (max(0, int(self.down.get())), max(0, int(self.up.get())))
+        except (tk.TclError, ValueError):
+            messagebox.showerror(APP_NAME, "Enter whole numbers.", parent=self)
+            return
+        self.destroy()
+
+
+class LagLockApp:
+    def __init__(self, root, admin):
+        self.root = root
+        self.admin = admin
+        self.cfg = Config()
+        self.shaper = Shaper()
+        self.shaper.set_limits(self.cfg["limits"])
+        self.games = []
+        self.net_apps = {}          # exe path -> exe name, programs seen using the network
+        self.manual = set()         # programs added with "Add program…"
+        self.busy = False
+        self._results = queue.Queue()
+
+        root.title(f"{APP_NAME} {__version__}")
+        root.geometry("1040x640")
+        root.minsize(860, 520)
+        self._style()
+        self._build()
+
+        if admin:
+            self.shaper.start()
+        self.refresh_games()
+        self._poll_results()
+        self._tick()
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.after(300, self._check_leftover_gaming)
+
+    # -------------------------------------------------------------- look
+
+    def _style(self):
+        s = ttk.Style(self.root)
+        if "vista" in s.theme_names():
+            s.theme_use("vista")
+        base = ("Segoe UI", 10)
+        self.root.option_add("*Listbox.Font", base)
+        self.root.option_add("*TCombobox*Listbox.Font", base)
+        s.configure(".", font=base)
+        s.configure("Title.TLabel", font=("Segoe UI Semibold", 13))
+        s.configure("Brand.TLabel", font=("Segoe UI", 20, "bold"), foreground=ACCENT)
+        s.configure("Muted.TLabel", foreground="#6b7280")
+        s.configure("Status.TLabel", font=("Segoe UI Semibold", 10))
+        s.configure("Treeview", rowheight=26, font=base)
+        s.configure("Treeview.Heading", font=("Segoe UI Semibold", 10))
+        s.configure("Accent.TButton", font=("Segoe UI Semibold", 10))
+        s.configure("Big.TButton", font=("Segoe UI Semibold", 11), padding=(12, 10))
+
+    def _build(self):
+        header = ttk.Frame(self.root, padding=(16, 12, 16, 4))
+        header.pack(fill="x")
+        ttk.Label(header, text=APP_NAME, style="Brand.TLabel").pack(side="left")
+        ttk.Label(header, text="  block apps · limit speed · gaming modes", style="Muted.TLabel").pack(
+            side="left", pady=(8, 0))
+        self.lbl_gaming = ttk.Label(header, style="Status.TLabel")
+        self.lbl_gaming.pack(side="right")
+        self.lbl_shaper = ttk.Label(header, style="Status.TLabel")
+        self.lbl_shaper.pack(side="right", padx=16)
+
+        if not self.admin:
+            warn = ttk.Label(self.root, padding=(16, 2), foreground=BAD,
+                             text="Not running as administrator: blocking, limits and gaming modes are off. "
+                                  "Start LagLock with run.bat or 'Run as administrator'.")
+            warn.pack(fill="x")
+
+        nb = ttk.Notebook(self.root)
+        nb.pack(fill="both", expand=True, padx=12, pady=8)
+        nb.add(self._build_gaming(nb), text="  Gaming mode  ")
+        nb.add(self._build_apps(nb), text="  Apps  ")
+        nb.add(self._build_settings(nb), text="  Settings  ")
+
+        self.status = ttk.Label(self.root, padding=(16, 4), style="Muted.TLabel", text="Ready.")
+        self.status.pack(fill="x", side="bottom")
+
+    # ------------------------------------------------------- gaming tab
+
+    def _build_gaming(self, parent):
+        tab = ttk.Frame(parent, padding=12)
+        tab.columnconfigure(0, weight=3)
+        tab.columnconfigure(1, weight=2)
+        tab.rowconfigure(1, weight=1)
+
+        ttk.Label(tab, text="Your games", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        frame = ttk.Frame(tab)
+        frame.grid(row=1, column=0, sticky="nsew", pady=6)
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        self.tv_games = ttk.Treeview(frame, columns=("source", "folder"), selectmode="browse")
+        self.tv_games.heading("#0", text="Game")
+        self.tv_games.heading("source", text="From")
+        self.tv_games.heading("folder", text="Folder")
+        self.tv_games.column("#0", width=230)
+        self.tv_games.column("source", width=70, stretch=False)
+        self.tv_games.column("folder", width=260)
+        self.tv_games.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(frame, orient="vertical", command=self.tv_games.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        self.tv_games.configure(yscrollcommand=sb.set)
+        self.tv_games.bind("<Double-1>", lambda e: self.start_gaming("focus"))
+
+        row = ttk.Frame(tab)
+        row.grid(row=2, column=0, sticky="w")
+        ttk.Button(row, text="Rescan", command=self.refresh_games).pack(side="left")
+        ttk.Button(row, text="Add game folder…", command=self.add_game).pack(side="left", padx=6)
+        ttk.Button(row, text="Hide from list", command=self.hide_game).pack(side="left")
+
+        side = ttk.Frame(tab, padding=(18, 0, 0, 0))
+        side.grid(row=0, column=1, rowspan=3, sticky="nsew")
+        ttk.Label(side, text="Start a mode", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(side, style="Muted.TLabel", wraplength=340, justify="left",
+                  text="Pick a game, then a mode. Every other program loses internet until you go "
+                       "back to normal. The game's launcher and anti-cheat stay allowed.").pack(
+            anchor="w", pady=(2, 12))
+
+        ttk.Button(side, text="🎧  Squad mode", style="Big.TButton",
+                   command=lambda: self.start_gaming("squad")).pack(fill="x")
+        ttk.Label(side, text="Game + Discord + browsers", style="Muted.TLabel").pack(anchor="w", pady=(2, 12))
+        ttk.Button(side, text="🎯  Focus mode", style="Big.TButton",
+                   command=lambda: self.start_gaming("focus")).pack(fill="x")
+        ttk.Label(side, text="Game only. Nothing else gets online.", style="Muted.TLabel").pack(
+            anchor="w", pady=(2, 12))
+        ttk.Separator(side).pack(fill="x", pady=6)
+        ttk.Button(side, text="⏹  Back to normal", style="Big.TButton", command=self.stop_gaming).pack(fill="x")
+        self.lbl_mode_detail = ttk.Label(side, style="Muted.TLabel", wraplength=340, justify="left")
+        self.lbl_mode_detail.pack(anchor="w", pady=(10, 0))
+        return tab
+
+    def refresh_games(self):
+        def work():
+            return games.scan_all(self.cfg["custom_games"], self.cfg["hidden_games"])
+
+        def done(result):
+            self.games = result
+            self.tv_games.delete(*self.tv_games.get_children())
+            for i, g in enumerate(result):
+                self.tv_games.insert("", "end", iid=str(i), text=g["name"],
+                                     values=(g["source"], g["folders"][0] if g["folders"] else ""))
+            active = self.cfg["gaming"].get("game")
+            for i, g in enumerate(result):
+                if g["name"] == active:
+                    self.tv_games.selection_set(str(i))
+                    self.tv_games.see(str(i))
+            self.set_status(f"Found {len(result)} games.")
+        self.run_bg(work, done, "Scanning for games…", exclusive=False)
+
+    def selected_game(self):
+        sel = self.tv_games.selection()
+        return self.games[int(sel[0])] if sel else None
+
+    def add_game(self):
+        folder = filedialog.askdirectory(title="Pick the game's install folder", parent=self.root)
+        if not folder:
+            return
+        name = os.path.basename(folder.rstrip("/\\")) or folder
+        self.cfg["custom_games"].append({"name": name, "folders": [os.path.normpath(folder)]})
+        self.cfg["hidden_games"] = [h for h in self.cfg["hidden_games"] if h.lower() != name.lower()]
+        self.cfg.save()
+        self.refresh_games()
+
+    def hide_game(self):
+        g = self.selected_game()
+        if not g:
+            return
+        if g["source"] == "Custom":
+            self.cfg["custom_games"] = [c for c in self.cfg["custom_games"] if c["name"] != g["name"]]
+        else:
+            self.cfg["hidden_games"].append(g["name"])
+        self.cfg.save()
+        self.refresh_games()
+
+    def start_gaming(self, mode):
+        if not self._need_admin():
+            return
+        game = self.selected_game()
+        if not game:
+            messagebox.showinfo(APP_NAME, "Pick a game from the list first.", parent=self.root)
+            return
+        state = self.cfg["gaming"]
+
+        def work():
+            allowed = games.allowed_for(game, mode, self.cfg["always_allow"])
+            previous = firewall.gaming_on(allowed, state["previous"] if state["active"] else None)
+            return len(allowed), previous
+
+        def done(result):
+            count, previous = result
+            self.cfg["gaming"] = {"active": True, "mode": mode, "game": game["name"], "previous": previous}
+            self.cfg.save()
+            self.set_status(f"{MODE_LABELS[mode]} on for {game['name']}: {count} programs allowed.")
+            self.update_labels()
+        self.run_bg(work, done, f"Turning on {MODE_LABELS[mode]}…")
+
+    def stop_gaming(self, then=None):
+        if not self._need_admin():
+            return
+        state = self.cfg["gaming"]
+        if not state["active"]:
+            self.set_status("Gaming mode is already off.")
+            if then:
+                then()
+            return
+
+        def done(_):
+            self.cfg["gaming"] = {"active": False, "mode": None, "game": None, "previous": {}}
+            self.cfg.save()
+            self.set_status("Back to normal: every app can use the internet again.")
+            self.update_labels()
+            if then:
+                then()
+        self.run_bg(lambda: firewall.gaming_off(state["previous"]), done, "Turning gaming mode off…")
+
+    def _check_leftover_gaming(self):
+        state = self.cfg["gaming"]
+        if state["active"] and self.admin:
+            if messagebox.askyesno(
+                    APP_NAME,
+                    f"{MODE_LABELS.get(state['mode'], 'Gaming mode')} for {state['game']} is still on "
+                    "from last time, so most apps have no internet.\n\nTurn it off now?",
+                    parent=self.root):
+                self.stop_gaming()
+
+    # --------------------------------------------------------- apps tab
+
+    def _build_apps(self, parent):
+        tab = ttk.Frame(parent, padding=12)
+        tab.rowconfigure(1, weight=1)
+        tab.columnconfigure(0, weight=1)
+
+        top = ttk.Frame(tab)
+        top.grid(row=0, column=0, sticky="ew")
+        ttk.Label(top, text="Apps using the internet", style="Title.TLabel").pack(side="left")
+        self.filter_var = tk.StringVar()
+        self.filter_var.trace_add("write", lambda *a: self.render_apps())
+        ttk.Entry(top, textvariable=self.filter_var, width=26).pack(side="right")
+        ttk.Label(top, text="Search ", style="Muted.TLabel").pack(side="right")
+
+        frame = ttk.Frame(tab)
+        frame.grid(row=1, column=0, sticky="nsew", pady=6)
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        cols = ("status", "dlim", "ulim", "dnow", "unow", "path")
+        self.tv_apps = ttk.Treeview(frame, columns=cols, selectmode="extended")
+        for col, text, width, stretch in (("#0", "App", 170, False), ("status", "Status", 90, False),
+                                          ("dlim", "↓ limit", 85, False), ("ulim", "↑ limit", 85, False),
+                                          ("dnow", "↓ now", 85, False), ("unow", "↑ now", 85, False),
+                                          ("path", "Path", 300, True)):
+            self.tv_apps.heading(col, text=text)
+            self.tv_apps.column(col, width=width, stretch=stretch)
+        self.tv_apps.tag_configure("blocked", foreground=BAD)
+        self.tv_apps.tag_configure("limited", foreground=WARN)
+        self.tv_apps.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(frame, orient="vertical", command=self.tv_apps.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        self.tv_apps.configure(yscrollcommand=sb.set)
+        self.tv_apps.bind("<Double-1>", lambda e: self.set_limit())
+
+        row = ttk.Frame(tab)
+        row.grid(row=2, column=0, sticky="ew")
+        ttk.Button(row, text="⛔ Block", command=self.block_selected).pack(side="left")
+        ttk.Button(row, text="✅ Unblock", command=self.unblock_selected).pack(side="left", padx=6)
+        ttk.Button(row, text="⏱ Set speed limit…", command=self.set_limit).pack(side="left")
+        ttk.Button(row, text="Clear limit", command=self.clear_limit).pack(side="left", padx=6)
+        ttk.Button(row, text="Add program…", command=self.add_program).pack(side="right")
+        ttk.Label(tab, style="Muted.TLabel",
+                  text="Blocks are Windows Firewall rules and stay on after LagLock closes. "
+                       "Speed limits work while LagLock is open. Double-click an app to set its limit.").grid(
+            row=3, column=0, sticky="w", pady=(6, 0))
+        return tab
+
+    def _scan_net_apps(self):
+        found = {}
+        if not psutil:
+            return found
+        pids = {c.pid for c in psutil.net_connections(kind="inet") if c.pid and c.raddr}
+        for pid in pids:
+            try:
+                exe = psutil.Process(pid).exe()
+            except (psutil.Error, OSError):
+                continue
+            if exe:
+                found[exe] = os.path.basename(exe)
+        return found
+
+    def render_apps(self):
+        rows = dict(self.net_apps)
+        rows.update(self.cfg["blocked"])
+        limits = self.cfg["limits"]
+        known = {os.path.basename(p).lower() for p in rows}
+        for name in limits:
+            if name not in known:
+                rows[name] = name   # limited app that is not running now
+        rates = self._rates
+        query = self.filter_var.get().strip().lower()
+        blocked = {os.path.normcase(p) for p in self.cfg["blocked"]}
+        wanted = [(p, n) for p, n in sorted(rows.items(), key=lambda kv: (kv[1].lower(), kv[0].lower()))
+                  if not query or query in n.lower() or query in p.lower()]
+        wanted_ids = {p for p, _ in wanted}
+        for iid in self.tv_apps.get_children():
+            if iid not in wanted_ids:
+                self.tv_apps.delete(iid)
+        for index, (path, name) in enumerate(wanted):
+            lim = limits.get(name.lower(), {})
+            is_blocked = os.path.normcase(path) in blocked
+            down_now, up_now = rates.get(name.lower(), (0, 0))
+            if is_blocked:
+                status, tag = "Blocked", ("blocked",)
+            elif lim.get("down") or lim.get("up"):
+                status, tag = "Limited", ("limited",)
+            else:
+                status, tag = "Allowed", ()
+            values = (status, fmt_limit(lim.get("down")), fmt_limit(lim.get("up")),
+                      fmt_rate(down_now), fmt_rate(up_now), path if os.path.isabs(path) else "(not running)")
+            if self.tv_apps.exists(path):
+                self.tv_apps.item(path, text=name, tags=tag, values=values)
+                if self.tv_apps.index(path) != index:
+                    self.tv_apps.move(path, "", index)
+            else:
+                self.tv_apps.insert("", index, iid=path, text=name, tags=tag, values=values)
+
+    def _selected_apps(self):
+        return [(iid, self.tv_apps.item(iid, "text")) for iid in self.tv_apps.selection()]
+
+    def block_selected(self):
+        if not self._need_admin():
+            return
+        apps = [(p, n) for p, n in self._selected_apps() if os.path.isabs(p)]
+        if not apps:
+            return
+
+        def done(_):
+            for p, n in apps:
+                self.cfg["blocked"][p] = n
+            self.cfg.save()
+            self.render_apps()
+            self.set_status("Blocked: " + ", ".join(n for _, n in apps))
+        self.run_bg(lambda: firewall.block_apps([p for p, _ in apps]), done, "Blocking…")
+
+    def unblock_selected(self):
+        if not self._need_admin():
+            return
+        apps = [(p, n) for p, n in self._selected_apps() if p in self.cfg["blocked"]]
+        if not apps:
+            return
+
+        def done(_):
+            for p, _ in apps:
+                self.cfg["blocked"].pop(p, None)
+            self.cfg.save()
+            self.render_apps()
+            self.set_status("Unblocked: " + ", ".join(n for _, n in apps))
+        self.run_bg(lambda: firewall.unblock_apps([p for p, _ in apps]), done, "Unblocking…")
+
+    def set_limit(self):
+        apps = self._selected_apps()
+        if not apps:
+            return
+        name = apps[0][1].lower()
+        cur = self.cfg["limits"].get(name, {})
+        dlg = LimitDialog(self.root, apps[0][1] if len(apps) == 1 else f"{len(apps)} apps",
+                          cur.get("down", 0), cur.get("up", 0))
+        self.root.wait_window(dlg)
+        if not dlg.result:
+            return
+        down, up = dlg.result
+        for _, n in apps:
+            if down or up:
+                self.cfg["limits"][n.lower()] = {"down": down, "up": up}
+            else:
+                self.cfg["limits"].pop(n.lower(), None)
+        self._apply_limits()
+
+    def clear_limit(self):
+        for _, n in self._selected_apps():
+            self.cfg["limits"].pop(n.lower(), None)
+        self._apply_limits()
+
+    def _apply_limits(self):
+        self.cfg.save()
+        self.shaper.set_limits(self.cfg["limits"])
+        self.render_apps()
+        if not self.admin:
+            self.set_status("Limit saved. It starts working when LagLock runs as administrator.")
+        else:
+            self.set_status("Speed limits updated.")
+
+    def add_program(self):
+        path = filedialog.askopenfilename(title="Pick a program", parent=self.root,
+                                          filetypes=[("Programs", "*.exe"), ("All files", "*.*")])
+        if path:
+            path = os.path.normpath(path)
+            self.manual.add(path)
+            self.net_apps[path] = os.path.basename(path)
+            self.render_apps()
+            self.tv_apps.selection_set(path)
+            self.tv_apps.see(path)
+
+    # ----------------------------------------------------- settings tab
+
+    def _build_settings(self, parent):
+        tab = ttk.Frame(parent, padding=16)
+        ttk.Label(tab, text="Always allowed in gaming modes", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(tab, style="Muted.TLabel",
+                  text="Programs that keep internet in both Squad and Focus mode (for example a "
+                       "voice app or a stream tool).").pack(anchor="w")
+        frame = ttk.Frame(tab)
+        frame.pack(fill="x", pady=6)
+        self.lb_allow = tk.Listbox(frame, height=6, activestyle="none")
+        self.lb_allow.pack(side="left", fill="x", expand=True)
+        btns = ttk.Frame(frame)
+        btns.pack(side="left", padx=8, anchor="n")
+        ttk.Button(btns, text="Add…", command=self.add_always).pack(fill="x")
+        ttk.Button(btns, text="Remove", command=self.remove_always).pack(fill="x", pady=4)
+        self._render_always()
+
+        ttk.Separator(tab).pack(fill="x", pady=14)
+        ttk.Label(tab, text="Clean up", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(tab, style="Muted.TLabel",
+                  text="Removes every rule LagLock made and lets all apps use the internet again.").pack(anchor="w")
+        row = ttk.Frame(tab)
+        row.pack(anchor="w", pady=6)
+        ttk.Button(row, text="Remove all LagLock rules", command=self.remove_everything).pack(side="left")
+        ttk.Button(row, text="Open settings folder",
+                   command=lambda: (os.makedirs(CONFIG_DIR, exist_ok=True), os.startfile(CONFIG_DIR))).pack(
+            side="left", padx=6)
+        ttk.Button(row, text="Open Windows Firewall rules",
+                   command=lambda: subprocess.Popen(["mmc", "wf.msc"], shell=True)).pack(side="left")
+        return tab
+
+    def _render_always(self):
+        self.lb_allow.delete(0, "end")
+        for p in self.cfg["always_allow"]:
+            self.lb_allow.insert("end", p)
+
+    def add_always(self):
+        path = filedialog.askopenfilename(title="Program to always allow", parent=self.root,
+                                          filetypes=[("Programs", "*.exe")])
+        if path and os.path.normpath(path) not in self.cfg["always_allow"]:
+            self.cfg["always_allow"].append(os.path.normpath(path))
+            self.cfg.save()
+            self._render_always()
+
+    def remove_always(self):
+        for i in reversed(self.lb_allow.curselection()):
+            self.cfg["always_allow"].pop(i)
+        self.cfg.save()
+        self._render_always()
+
+    def remove_everything(self):
+        if not self._need_admin():
+            return
+        if not messagebox.askyesno(APP_NAME, "Remove every block and gaming rule LagLock made?",
+                                   parent=self.root):
+            return
+
+        def done(_):
+            self.cfg["blocked"] = {}
+            self.cfg["gaming"] = {"active": False, "mode": None, "game": None, "previous": {}}
+            self.cfg.save()
+            self.update_labels()
+            self.render_apps()
+            self.set_status("All LagLock firewall rules removed.")
+        self.run_bg(firewall.remove_everything, done, "Removing rules…")
+
+    # ------------------------------------------------------- plumbing
+
+    def _need_admin(self):
+        if not self.admin:
+            messagebox.showwarning(APP_NAME, "This needs administrator rights. Close LagLock and start it "
+                                             "with run.bat (it asks for admin).", parent=self.root)
+        return self.admin
+
+    def set_status(self, text):
+        self.status.configure(text=text)
+
+    def run_bg(self, work, done, message, exclusive=True):
+        """Run `work` on a thread, then `done(result)` on the UI thread."""
+        if exclusive and self.busy:
+            self.set_status("Still busy with the last action, one moment…")
+            return
+        if exclusive:
+            self.busy = True
+            self.root.configure(cursor="watch")
+        self.set_status(message)
+
+        def runner():
+            try:
+                self._results.put((done, work(), None, exclusive))
+            except Exception as exc:
+                self._results.put((done, None, exc, exclusive))
+        threading.Thread(target=runner, daemon=True).start()
+
+    def _poll_results(self):
+        try:
+            while True:
+                done, result, error, exclusive = self._results.get_nowait()
+                if exclusive:
+                    self.busy = False
+                    self.root.configure(cursor="")
+                if error:
+                    self.set_status(f"Failed: {error}")
+                    messagebox.showerror(APP_NAME, str(error), parent=self.root)
+                else:
+                    done(result)
+        except queue.Empty:
+            pass
+        self.root.after(100, self._poll_results)
+
+    _rates = {}
+
+    def _tick(self):
+        """Every 2 s: refresh the app list and live speeds."""
+        self._rates = self.shaper.rates()
+
+        def done(found):
+            self.net_apps.update(found)
+            # drop apps that stopped using the network, unless picked by hand or configured
+            for path in list(self.net_apps):
+                if path not in found and path not in self.cfg["blocked"] and path not in self.manual and \
+                        os.path.basename(path).lower() not in self.cfg["limits"]:
+                    del self.net_apps[path]
+            self.render_apps()
+        self.run_bg(self._scan_net_apps, done, self.status.cget("text"), exclusive=False)
+        self.update_labels()
+        self.root.after(2000, self._tick)
+
+    def update_labels(self):
+        g = self.cfg["gaming"]
+        if g["active"]:
+            self.lbl_gaming.configure(text=f"● {MODE_LABELS[g['mode']].split(' (')[0]}: {g['game']}",
+                                      foreground=ACCENT)
+            self.lbl_mode_detail.configure(
+                text=f"Active: {MODE_LABELS[g['mode']]} for {g['game']}.\nPress Back to normal when you are done.")
+        else:
+            self.lbl_gaming.configure(text="● Normal", foreground=OK)
+            self.lbl_mode_detail.configure(text="No gaming mode active.")
+        if not HAVE_WINDIVERT:
+            self.lbl_shaper.configure(text="Speed limiter: pydivert missing", foreground=BAD)
+        elif not self.admin:
+            self.lbl_shaper.configure(text="Speed limiter: needs admin", foreground=WARN)
+        elif self.shaper.error:
+            self.lbl_shaper.configure(text="Speed limiter: error", foreground=BAD)
+            self.set_status(f"Speed limiter: {self.shaper.error}")
+        else:
+            n = len(self.shaper.limits)
+            self.lbl_shaper.configure(text=f"Speed limiter: on ({n} app{'s' if n != 1 else ''})",
+                                      foreground=OK)
+
+    def on_close(self):
+        if self.cfg["gaming"]["active"] and self.admin:
+            answer = messagebox.askyesnocancel(
+                APP_NAME, "A gaming mode is still on, so other apps have no internet.\n\n"
+                          "Turn it off before closing?\n(No keeps it on after LagLock closes.)",
+                parent=self.root)
+            if answer is None:
+                return
+            if answer:
+                self.stop_gaming(then=self._quit)
+                return
+        self._quit()
+
+    def _quit(self):
+        self.shaper.stop()
+        self.root.destroy()
+
+
+def run(admin):
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    root = tk.Tk()
+    LagLockApp(root, admin)
+    root.mainloop()

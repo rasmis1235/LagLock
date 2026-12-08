@@ -1,0 +1,56 @@
+"""Settings stored in %APPDATA%\\LagLock\\config.json."""
+
+import copy
+import json
+import os
+import threading
+
+CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "LagLock")
+CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+
+DEFAULTS = {
+    # full exe path -> display name
+    "blocked": {},
+    # exe name (lower case) -> {"down": KB/s, "up": KB/s}; 0 = no limit
+    "limits": {},
+    # games added by hand: [{"name": str, "folders": [str]}]
+    "custom_games": [],
+    # games hidden from the list (by name)
+    "hidden_games": [],
+    # extra exe paths always allowed in gaming modes
+    "always_allow": [],
+    # gaming mode state, kept so a crash can be undone on next start
+    "gaming": {"active": False, "mode": None, "game": None, "previous": {}},
+}
+
+
+class Config:
+    def __init__(self, path=CONFIG_PATH):
+        self.path = path
+        self._lock = threading.Lock()
+        self.data = copy.deepcopy(DEFAULTS)
+        self.load()
+
+    def load(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            return
+        for key, value in saved.items():
+            if key in self.data and isinstance(value, type(self.data[key])):
+                self.data[key] = value
+
+    def save(self):
+        with self._lock:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, indent=2)
+            os.replace(tmp, self.path)
+
+    def __getitem__(self, key):
+        return self.data[key]
+
+    def __setitem__(self, key, value):
+        self.data[key] = value
