@@ -83,6 +83,61 @@ class GamesTest(TempDirTest):
         self.assertIn(os.path.normpath(extra), allowed)
         self.assertNotIn(os.path.join(self.tmp, "missing.exe"), allowed)
 
+    def test_always_allow_survives_version_update(self):
+        # Squirrel-style (Claude, Discord): app-<version> folders
+        old = os.path.join(self.tmp, "AnthropicClaude", "app-0.9.1", "claude.exe")
+        new = self.touch("AnthropicClaude", "app-0.10.0", "claude.exe")
+        helper = self.touch("AnthropicClaude", "app-0.10.0", "resources", "helper.exe")
+        game = {"name": "G", "folders": [os.path.dirname(self.touch("G", "g.exe"))], "launchers": []}
+        allowed = games.allowed_for(game, "focus", [old])
+        self.assertIn(os.path.normpath(new), allowed)
+        self.assertIn(os.path.normpath(helper), allowed)
+        self.assertNotIn(os.path.normpath(old), allowed)
+
+    def test_always_allow_overwolf_style_version_folder(self):
+        old = os.path.join(self.tmp, "Overwolf", "0.270.0.12", "OverwolfBrowser.exe")
+        new = self.touch("Overwolf", "0.271.0.3", "OverwolfBrowser.exe")
+        launcher = self.touch("Overwolf", "Overwolf.exe")
+        found = games.always_allow_paths([old], running=[])
+        self.assertIn(new, found)
+        self.assertIn(launcher, found)
+        match = games.family_matcher([old])
+        self.assertTrue(match(os.path.join(self.tmp, "Overwolf", "0.300.0.1", "OverwolfBrowser.exe")))
+        self.assertFalse(match(os.path.join(self.tmp, "Other", "x.exe")))
+
+    def test_store_package_family_matches_new_version(self):
+        old = os.path.join(self.tmp, "WindowsApps", "Claude_1.2.3.0_x64__pzs8sxrjxfjjc", "app", "claude.exe")
+        match = games.family_matcher([old])
+        self.assertTrue(match(os.path.join(self.tmp, "WindowsApps", "Claude_1.3.0.0_x64__pzs8sxrjxfjjc",
+                                           "app", "claude.exe")))
+        self.assertFalse(match(os.path.join(self.tmp, "WindowsApps", "Other_1.0.0.0_x64__pzs8sxrjxfjjc",
+                                            "app", "x.exe")))
+
+    def test_running_app_from_new_folder_is_allowed(self):
+        old = os.path.join(self.tmp, "Discord", "app-1.0.1", "Discord.exe")
+        running = [os.path.join(self.tmp, "Discord", "app-1.0.2", "Discord.exe"),
+                   os.path.join(self.tmp, "Elsewhere", "Discord.exe")]
+        found = games.always_allow_paths([old], running=running)
+        self.assertIn(running[0], found)
+        self.assertNotIn(running[1], found)
+
+    def test_plain_folder_allows_siblings(self):
+        exe = self.touch("Tools", "obs64.exe")
+        sib = self.touch("Tools", "obs-ffmpeg-mux.exe")
+        found = games.always_allow_paths([exe], running=[])
+        self.assertIn(sib, found)
+
+    def test_running_game_detection(self):
+        game_exe = self.touch("Lib", "MyGame", "bin", "MyGame.exe")
+        crash = self.touch("Lib", "Other", "UnityCrashHandler64.exe")
+        lst = [{"name": "MyGame", "folders": [os.path.join(self.tmp, "Lib", "MyGame")]},
+               {"name": "Other", "folders": [os.path.join(self.tmp, "Lib", "Other")]}]
+        self.assertEqual(games.running_game(lst, running=[game_exe])["name"], "MyGame")
+        self.assertIsNone(games.running_game(lst, running=[crash]))
+        self.assertIsNone(games.running_game(lst, running=[]))
+        self.assertTrue(games.is_not_a_game("Wallpaper Engine"))
+        self.assertFalse(games.is_not_a_game("VALORANT"))
+
     def test_vdf_parsing(self):
         text = '"libraryfolders"\n{\n "0" { "path" "C:\\\\Program Files (x86)\\\\Steam" }\n' \
                ' "1" { "path" "D:\\\\SteamLibrary" }\n}'

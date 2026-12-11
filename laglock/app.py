@@ -17,11 +17,13 @@ try:
 except ImportError:
     psutil = None
 
-from . import APP_NAME, AUTHOR, REPO_URL, __version__, boost, firewall, games, tunnel, updater
+from . import APP_NAME, AUTHOR, REPO_URL, __version__, boost, firewall, games, tray, tunnel, updater
 from .config import CONFIG_DIR, Config
 from .shaper import HAVE_WINDIVERT, Shaper
 
 UPDATE_EVERY_MS = 6 * 60 * 60 * 1000  # while open, look for a new version every 6 hours
+GAME_GONE_CHECKS = 3                   # game not seen this many checks in a row (about 12 s) = closed
+NO_GAMING = {"active": False, "mode": None, "game": None, "previous": {}}
 
 MODE_LABELS = {
     "squad": "Squad mode (game + Discord + browser)",
@@ -561,6 +563,13 @@ class LagLockApp:
         self.manual = set()         # programs added with "Add program…"
         self.busy = False
         self._results = queue.Queue()
+        self._allowed = set()       # normcase paths allowed by the running gaming mode
+        self._watching = False      # a game check is running on a thread
+        self._gone = 0              # checks in a row the active game was not running
+        self._auto_busy_until = 0   # no new auto start before this time (one is in progress)
+        self._suppressed = None     # game the user switched off by hand while it runs
+        self._hidden = False        # window hidden in the tray
+        self.tray = None
 
         root.title(f"{APP_NAME} {__version__}")
         root.geometry("1040x740")
@@ -574,6 +583,7 @@ class LagLockApp:
         self._poll_results()
         self._tick()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._start_tray()
         root.after(300, self._check_leftover_gaming)
         root.after(800, self._startup_install_and_update)
 
@@ -964,6 +974,7 @@ class LagLockApp:
         def done(_):
             self._tunnel_running = tunnel.running_tunnels()
             self.render_tunnels()
+            self._remember_tunnel(name)
             self.set_status(f"Connected to '{name}'. Press Test ping to check the route.")
             self.root.after(3000, self._refresh_tunnel_state)
         self.run_bg(lambda: tunnel.connect(name, stop_others=mine + other), done, f"Connecting '{name}'…")
@@ -984,8 +995,37 @@ class LagLockApp:
             self._tunnel_running = tunnel.running_tunnels()
             self._tunnel_stats = None
             self.render_tunnels()
+            self._remember_tunnel("")
             self.set_status("Tunnel off: back to your normal internet.")
         self.run_bg(work, done, "Disconnecting…")
+
+    def _remember_tunnel(self, name):
+        """While a gaming mode is on, the tunnel in use becomes part of that game's setup."""
+        game = self.cfg["gaming"].get("game") if self.cfg["gaming"]["active"] else None
+        if game:
+            self.cfg["game_profiles"].setdefault(game, {})["tunnel"] = name
+            self.cfg.save()
+
+    def _connect_tunnel_quiet(self, name):
+        running = [n for n in tunnel.running_tunnels() if n != name]
+
+        def done(_):
+            self._tunnel_running = tunnel.running_tunnels()
+            self.render_tunnels()
+            self.set_status(f"Tunnel '{name}' connected for this game.")
+        self.run_bg(lambda: tunnel.connect(name, stop_others=running), done, f"Connecting '{name}'…")
+
+    def _disconnect_quiet(self, names):
+        def work():
+            for n in names:
+                tunnel.disconnect(n)
+
+        def done(_):
+            self._tunnel_running = tunnel.running_tunnels()
+            self._tunnel_stats = None
+            self.render_tunnels()
+            self.set_status("Game closed: gaming mode, Boost and tunnel are off.")
+        self.run_bg(work, done, "Disconnecting tunnel…")
 
     def ping_tunnel(self):
         name = self.selected_tunnel()
@@ -1035,11 +1075,14 @@ class LagLockApp:
             self.set_status("Boost choices saved" + (" (used next time you turn Boost on)."
                                                      if self.cfg["boost"]["active"] else "."))
 
-    def start_boost(self):
+    def start_boost(self, then=None, quiet=False):
         if not self._need_admin():
             return
         if self.cfg["boost"]["active"]:
-            self.set_status("Boost is already on. Boost off first to change what it stopped.")
+            if not quiet:
+                self.set_status("Boost is already on. Boost off first to change what it stopped.")
+            if then:
+                then()
             return
 
         def work():
@@ -1054,11 +1097,13 @@ class LagLockApp:
             msg = (f"Boost on: paused {n_svc} service{'s' if n_svc != 1 else ''}, closed {n_app} "
                    f"app{'s' if n_app != 1 else ''}" + (", fast power plan." if state["power_prev"] else "."))
             self.set_status(msg)
-            if notes:
+            if notes and not quiet:
                 messagebox.showinfo(APP_NAME, msg + "\n\nLeft running:\n" + "\n".join(notes[:12]), parent=self.root)
+            if then:
+                then()
         self.run_bg(work, done, "Turning Boost on…")
 
-    def stop_boost(self, then=None):
+    def stop_boost(self, then=None, quiet=False):
         if not self._need_admin():
             return
         state = self.cfg["boost"]
@@ -1073,7 +1118,7 @@ class LagLockApp:
             self.cfg.save()
             self.update_labels()
             self.set_status("Boost off: services, apps and power plan are back to normal.")
-            if notes:
+            if notes and not quiet:
                 messagebox.showinfo(APP_NAME, "Boost off.\n\n" + "\n".join(notes[:12]) +
                                     "\n\nServices that only run when needed can stop by themselves; "
                                     "Windows starts them again when it needs them.", parent=self.root)
@@ -1131,25 +1176,41 @@ class LagLockApp:
         if not game:
             messagebox.showinfo(APP_NAME, "Pick a game from the list first.", parent=self.root)
             return
+        self._suppressed = None
+        self._start_gaming_for(game, mode)
+
+    def _start_gaming_for(self, game, mode, auto=False, then=None):
         state = self.cfg["gaming"]
+        always = list(self.cfg["always_allow"])
 
         def work():
-            allowed = games.allowed_for(game, mode, self.cfg["always_allow"])
+            allowed = games.allowed_for(game, mode, always)
             wg = tunnel.wireguard_exe()
             if wg:  # a game tunnel's encrypted packets are sent by wireguard.exe
                 allowed.append(wg)
             previous = firewall.gaming_on(allowed, state["previous"] if state["active"] else None)
-            return len(allowed), previous
+            return allowed, previous
 
         def done(result):
-            count, previous = result
-            self.cfg["gaming"] = {"active": True, "mode": mode, "game": game["name"], "previous": previous}
+            allowed, previous = result
+            self._allowed = {os.path.normcase(os.path.normpath(p)) for p in allowed}
+            self._gone = 0
+            self.cfg["gaming"] = {"active": True, "mode": mode, "game": game["name"], "previous": previous,
+                                  "auto": auto, "seen": auto,
+                                  "folders": list(game.get("folders", [])),
+                                  "launchers": list(game.get("launchers", []))}
+            profile = self.cfg["game_profiles"].setdefault(game["name"], {})
+            profile["mode"] = mode
+            self.cfg["last_mode"] = mode
             self.cfg.save()
-            self.set_status(f"{MODE_LABELS[mode]} on for {game['name']}: {count} programs allowed.")
+            what = "started by itself" if auto else "on"
+            self.set_status(f"{MODE_LABELS[mode]} {what} for {game['name']}: {len(allowed)} programs allowed.")
             self.update_labels()
+            if then:
+                then()
         self.run_bg(work, done, f"Turning on {MODE_LABELS[mode]}…")
 
-    def stop_gaming(self, then=None):
+    def stop_gaming(self, then=None, by_hand=True):
         if not self._need_admin():
             return
         state = self.cfg["gaming"]
@@ -1158,17 +1219,138 @@ class LagLockApp:
             if then:
                 then()
             return
+        if by_hand and state.get("game"):
+            self._suppressed = state["game"]  # don't switch it back on while that game still runs
 
         def done(_):
-            self.cfg["gaming"] = {"active": False, "mode": None, "game": None, "previous": {}}
+            self.cfg["gaming"] = dict(NO_GAMING)
             self.cfg.save()
+            self._allowed = set()
             self.set_status("Back to normal: every app can use the internet again.")
             self.update_labels()
             if then:
                 then()
         self.run_bg(lambda: firewall.gaming_off(state["previous"]), done, "Turning gaming mode off…")
 
+    # ------------------------------------------- game start / stop watcher
+
+    def _game_candidates(self):
+        return [g for g in self.games if not games.is_not_a_game(g["name"])]
+
+    def _watch_games(self):
+        """Every 4 s (on a thread): is the active game still running, did a known game
+        start, and did an always-allowed app start from a new (updated) folder?"""
+        if self._watching or not self.admin:
+            return
+        self._watching = True
+        state = dict(self.cfg["gaming"])
+        auto_on = self.cfg["auto_game"]
+        candidates = self._game_candidates() if (auto_on and not state["active"]) else []
+        always = list(self.cfg["always_allow"])
+        allowed = set(self._allowed)
+
+        def work():
+            running = games.running_exes()
+            result = {"running": None, "start": None, "new": [], "names": running}
+            if state["active"]:
+                game = {"folders": state.get("folders") or []}
+                if game["folders"]:
+                    result["running"] = games.game_is_running(game, running)
+                match = games.family_matcher(always, (state.get("folders") or []) + (state.get("launchers") or []))
+                new = [e for e in running if os.path.normcase(os.path.normpath(e)) not in allowed and match(e)]
+                if new:
+                    firewall.gaming_allow(new)
+                result["new"] = new
+            elif candidates:
+                result["start"] = games.running_game(candidates, running)
+            return result
+
+        def done(result):
+            self._watching = False
+            if result is None:
+                return
+            self._after_watch(result)
+
+        def work_safe():
+            try:
+                return work()
+            except Exception:
+                return None
+        self.run_bg(work_safe, done, self.status.cget("text"), exclusive=False)
+
+    def _after_watch(self, r):
+        import time
+        state = self.cfg["gaming"]
+        if r["new"]:
+            self._allowed |= {os.path.normcase(os.path.normpath(p)) for p in r["new"]}
+            names = sorted({os.path.basename(p) for p in r["new"]})
+            self.set_status("Allowed (app updated or new): " + ", ".join(names[:5]))
+        # a game the user stopped by hand may be auto-started again once it closed
+        if self._suppressed and not state["active"]:
+            g = next((g for g in self.games if g["name"] == self._suppressed), None)
+            if not g or not games.game_is_running(g, r["names"]):
+                self._suppressed = None
+
+        if state["active"]:
+            if r["running"]:
+                self._gone = 0
+                if not state.get("seen"):
+                    state["seen"] = True
+                    self.cfg.save()
+            elif r["running"] is False and state.get("seen") and self.cfg["auto_game"]:
+                self._gone += 1
+                if self._gone >= GAME_GONE_CHECKS and not self.busy:
+                    self._gone = 0
+                    self._auto_stop()
+            return
+
+        game = r["start"]
+        if not game or game["name"] == self._suppressed or self.busy or time.time() < self._auto_busy_until:
+            return
+        self._auto_start(game)
+
+    def _auto_start(self, game):
+        import time
+        profile = self.cfg["game_profiles"].get(game["name"], {})
+        mode = profile.get("mode") or self.cfg["last_mode"] or "squad"
+        if mode not in MODE_LABELS:
+            mode = "squad"
+        want_tunnel = profile.get("tunnel") or ""
+        self._auto_busy_until = time.time() + 120
+        self._notify(f"{game['name']} started", f"{MODE_LABELS[mode].split(' (')[0]} + Boost on." +
+                     (f" Tunnel '{want_tunnel}'." if want_tunnel else ""))
+
+        def tunnel_step():
+            self._auto_busy_until = 0
+            if want_tunnel and want_tunnel in tunnel.list_profiles() and tunnel.wireguard_exe() \
+                    and want_tunnel not in tunnel.running_tunnels():
+                self._connect_tunnel_quiet(want_tunnel)
+
+        def boost_step():
+            self.start_boost(then=tunnel_step, quiet=True)
+        self._start_gaming_for(game, mode, auto=True, then=boost_step)
+
+    def _auto_stop(self):
+        state = self.cfg["gaming"]
+        name = state.get("game") or "The game"
+        mine = [n for n in getattr(self, "_tunnel_running", []) or tunnel.running_tunnels()
+                if n in tunnel.list_profiles()]
+        if state.get("game"):  # remember this setup for next time
+            profile = self.cfg["game_profiles"].setdefault(state["game"], {})
+            profile["mode"] = state.get("mode") or profile.get("mode")
+            profile["tunnel"] = mine[0] if mine else ""
+            self.cfg.save()
+        self._notify(f"{name} closed", "Gaming mode, Boost" + (" and tunnel" if mine else "") + " off.")
+
+        def tunnel_step():
+            if mine:
+                self._disconnect_quiet(mine)
+        self.stop_gaming(by_hand=False, then=lambda: self.stop_boost(then=tunnel_step, quiet=True))
+
     def _check_leftover_gaming(self):
+        auto = self.cfg["gaming"].get("active") and self.cfg["gaming"].get("auto") and self.cfg["auto_game"]
+        if auto:
+            return  # the game watcher turns it off by itself once the game is closed
         if self.cfg["boost"]["active"] and self.admin:
             if messagebox.askyesno(APP_NAME, "Boost mode is still on from last time (some background "
                                              "services are paused).\n\nTurn Boost off now?", parent=self.root):
@@ -1368,7 +1550,8 @@ class LagLockApp:
         ttk.Label(tab, text="Always allowed in gaming modes", style="Title.TLabel").pack(anchor="w")
         ttk.Label(tab, style="Muted.TLabel",
                   text="Programs that keep internet in both Squad and Focus mode (for example a "
-                       "voice app or a stream tool).").pack(anchor="w")
+                       "voice app or a stream tool). The whole app is allowed, also after it updates "
+                       "to a new version folder.").pack(anchor="w")
         frame = ttk.Frame(tab)
         frame.pack(fill="x", pady=6)
         self.lb_allow = tk.Listbox(frame, height=8, activestyle="none", selectmode="extended")
@@ -1380,6 +1563,18 @@ class LagLockApp:
         ttk.Button(btns, text="Remove", command=self.remove_always).pack(fill="x", pady=4)
         ttk.Button(btns, text="Bulk edit…", command=self.bulk_edit_always).pack(fill="x")
         self._render_always()
+
+        ttk.Separator(tab).pack(fill="x", pady=14)
+        ttk.Label(tab, text="Automatic", style="Title.TLabel").pack(anchor="w")
+        self.auto_game_var = tk.BooleanVar(value=self.cfg["auto_game"])
+        ttk.Checkbutton(tab, text="When a game starts, turn on its last gaming mode, Boost and tunnel; "
+                                  "turn them all off when the game closes",
+                        variable=self.auto_game_var,
+                        command=lambda: self._set_flag("auto_game", self.auto_game_var)).pack(anchor="w", pady=(4, 0))
+        self.close_tray_var = tk.BooleanVar(value=self.cfg["close_to_tray"])
+        ttk.Checkbutton(tab, text="Closing the window keeps LagLock running in the tray (next to the clock)",
+                        variable=self.close_tray_var,
+                        command=lambda: self._set_flag("close_to_tray", self.close_tray_var)).pack(anchor="w", pady=4)
 
         ttk.Separator(tab).pack(fill="x", pady=14)
         ttk.Label(tab, text="Updates", style="Title.TLabel").pack(anchor="w")
@@ -1400,6 +1595,10 @@ class LagLockApp:
         ttk.Button(row, text="Open Windows Firewall rules",
                    command=lambda: subprocess.Popen(["mmc", "wf.msc"], shell=True)).pack(side="left")
         return tab
+
+    def _set_flag(self, key, var):
+        self.cfg[key] = bool(var.get())
+        self.cfg.save()
 
     def _render_always(self):
         self.lb_allow.delete(0, "end")
@@ -1449,8 +1648,9 @@ class LagLockApp:
 
         def done(_):
             self.cfg["blocked"] = {}
-            self.cfg["gaming"] = {"active": False, "mode": None, "game": None, "previous": {}}
+            self.cfg["gaming"] = dict(NO_GAMING)
             self.cfg.save()
+            self._allowed = set()
             self.update_labels()
             self.render_apps()
             self.set_status("All LagLock firewall rules removed.")
@@ -1624,7 +1824,10 @@ class LagLockApp:
                     self.root.configure(cursor="")
                 if error:
                     self.set_status(f"Failed: {error}")
-                    messagebox.showerror(APP_NAME, str(error), parent=self.root)
+                    if self._hidden and self.tray:
+                        self.tray.notify(f"{APP_NAME}: something failed", str(error))
+                    else:
+                        messagebox.showerror(APP_NAME, str(error), parent=self.root)
                 else:
                     done(result)
         except queue.Empty:
@@ -1651,6 +1854,8 @@ class LagLockApp:
         self._ticks += 1
         if self._ticks % 2 == 1:  # every 4 s: tunnel status
             self._refresh_tunnel_state()
+        else:                     # every 4 s: did a game start or close?
+            self._watch_games()
         self.root.after(2000, self._tick)
 
     def update_labels(self):
@@ -1665,6 +1870,8 @@ class LagLockApp:
             self.lbl_mode_detail.configure(text="No gaming mode active.")
         if self.cfg["boost"]["active"]:
             self.lbl_gaming.configure(text=self.lbl_gaming.cget("text") + "  ⚡ Boost", foreground=ACCENT)
+        if self.tray:
+            self.tray.set_tooltip(f"{APP_NAME}: " + self.lbl_gaming.cget("text").lstrip("● "))
         if not HAVE_WINDIVERT:
             self.lbl_shaper.configure(text="Speed limiter: pydivert missing", foreground=BAD)
         elif not self.admin:
@@ -1677,7 +1884,80 @@ class LagLockApp:
             self.lbl_shaper.configure(text=f"Speed limiter: on ({n} app{'s' if n != 1 else ''})",
                                       foreground=OK)
 
-    def on_close(self):
+    # ---------------------------------------------------------- tray
+
+    def _start_tray(self):
+        if not tray.available():
+            return
+        icon = tray.TrayIcon(asset("laglock.ico"), APP_NAME, self._tray_menu, self._tray_action)
+        if icon.start():
+            self.tray = icon
+
+    def _tray_menu(self):
+        g, b = self.cfg["gaming"], self.cfg["boost"]
+        state = (f"{MODE_LABELS[g['mode']].split(' (')[0]}: {g['game']}" if g["active"] else "Normal") + \
+                ("  + Boost" if b["active"] else "")
+        return [
+            (f"Open {APP_NAME}", "open", True),
+            (state, "open", False),
+            None,
+            ("Back to normal (gaming mode, Boost, tunnel off)", "normal",
+             bool(g["active"] or b["active"] or self._tunnel_running)),
+            ("Automatic game mode" + ("  ✓" if self.cfg["auto_game"] else ""), "toggle_auto", True),
+            None,
+            ("Quit", "quit", True),
+        ]
+
+    def _tray_action(self, key):
+        """Called on the tray thread: hand over to the tkinter thread."""
+        self._results.put((lambda _: self._do_tray_action(key), None, None, False))
+
+    def _do_tray_action(self, key):
+        if key == "open":
+            self.show_window()
+        elif key == "normal":
+            if not self.admin:
+                self.show_window()
+                self._need_admin()
+                return
+            mine = [n for n in self._tunnel_running if n in tunnel.list_profiles()]
+            self.stop_gaming(then=lambda: self.stop_boost(
+                then=(lambda: self._disconnect_quiet(mine)) if mine else None, quiet=True))
+        elif key == "toggle_auto":
+            self.cfg["auto_game"] = not self.cfg["auto_game"]
+            self.cfg.save()
+            if hasattr(self, "auto_game_var"):
+                self.auto_game_var.set(self.cfg["auto_game"])
+        elif key == "quit":
+            self.show_window()
+            self.on_close(quit_app=True)
+
+    def _notify(self, title, text):
+        if self.tray:
+            self.tray.notify(title, text)
+
+    def show_window(self):
+        self._hidden = False
+        self.root.deiconify()
+        self.root.lift()
+        try:
+            self.root.focus_force()
+        except tk.TclError:
+            pass
+
+    def hide_window(self):
+        self._hidden = True
+        self.root.withdraw()
+        if not self.cfg["tray_tip_shown"]:
+            self.cfg["tray_tip_shown"] = True
+            self.cfg.save()
+            self._notify(f"{APP_NAME} is still running",
+                         "It watches for your games here. Right-click the icon to quit.")
+
+    def on_close(self, quit_app=False):
+        if not quit_app and self.tray and self.cfg["close_to_tray"]:
+            self.hide_window()
+            return
         gaming, boosted = self.cfg["gaming"]["active"], self.cfg["boost"]["active"]
         if (gaming or boosted) and self.admin:
             what = []
@@ -1698,6 +1978,8 @@ class LagLockApp:
     def _quit(self):
         if self._update_job:
             self.root.after_cancel(self._update_job)
+        if self.tray:
+            self.tray.stop()
         self.shaper.stop()
         self.root.destroy()
 

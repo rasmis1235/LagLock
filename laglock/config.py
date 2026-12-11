@@ -31,7 +31,18 @@ DEFAULTS = {
     # (the .conf files with keys live in %APPDATA%\LagLock\tunnels, not here)
     "tunnels": {},
     # gaming mode state, kept so a crash can be undone on next start
+    # ("auto": started because the game was seen running)
     "gaming": {"active": False, "mode": None, "game": None, "previous": {}},
+    # last known setup per game: name -> {"mode": "squad"|"focus", "tunnel": name or ""}
+    "game_profiles": {},
+    # mode used last time, for games that have no profile yet
+    "last_mode": "squad",
+    # turn gaming mode + Boost on when a game starts, off when it closes
+    "auto_game": True,
+    # the window's close button hides LagLock in the tray instead of quitting
+    "close_to_tray": True,
+    # the "still running in the tray" tip was shown
+    "tray_tip_shown": False,
 }
 
 

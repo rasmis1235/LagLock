@@ -136,6 +136,23 @@ $prev | ConvertTo-Json -Compress
         return {}
 
 
+def _allow_id(path):
+    return "LagLock-G-x-" + hashlib.sha1(os.path.normcase(path).encode("utf-8")).hexdigest()[:16]
+
+
+def gaming_allow(paths):
+    """Add allow rules to a running gaming mode (an allowed app updated or started
+    from a new folder). Does not touch the default outbound action."""
+    items = [{"id": _allow_id(p), "path": p} for p in paths]
+    if not items:
+        return
+    _run(r"""
+foreach ($p in @($data)) {
+    Add-Rule $p.id 'LagLock Gaming' 2 1 $p.path $null $null $null
+}
+""", items)
+
+
 def gaming_off(previous):
     """Undo gaming_on(): restore default outbound actions and drop the allow rules."""
     restore = {}

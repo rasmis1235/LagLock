@@ -1,5 +1,6 @@
 """Finds installed games and works out which programs each gaming mode allows."""
 
+import functools
 import glob
 import json
 import os
@@ -260,17 +261,174 @@ def browser_paths():
     return collect_exes(BROWSER_DIRS) + _running_paths(BROWSER_PROCS)
 
 
+# ------------------------------------------------- always-allowed app families
+#
+# Apps such as Claude, Discord or Overwolf install every update into a new
+# version folder (app-1.2.3, 0.270.0.12, Name_1.2.3.0_x64__publisher), so the
+# exact exe path saved in the Always allowed list stops matching after an
+# update. An entry is therefore turned into its whole "app family": the folder
+# above the version folder, and every program in it, now or after an update.
+
+# a path segment that is only a version: 1.2.3, v2.0.1, app-0.9.1, 0.270.0.12-beta
+_VERSION_SEG = re.compile(r"^(app-|v)?\d+(\.\d+)+([-_+][0-9a-z.]+)?$", re.I)
+# a Microsoft Store / MSIX package folder: Name_1.2.3.0_x64__publisherid
+_PACKAGE_SEG = re.compile(r"^(?P<name>.+?)_\d+(\.\d+)+_[a-z0-9]*_[a-z0-9]*_(?P<pub>[a-z0-9]+)$", re.I)
+
+
+@functools.lru_cache(maxsize=1)
+def _broad_folders():
+    """Folders far too wide to allow as a whole (allowing them would allow everything)."""
+    env = os.environ
+    home = os.path.expanduser("~")
+    roots = [PF, PF86, LOCAL, PDATA, home, env.get("APPDATA", ""), env.get("SystemRoot", r"C:\Windows"),
+             os.path.join(LOCAL, "Programs"), os.path.join(LOCAL, "Temp"), env.get("TEMP", ""),
+             os.path.join(home, "Desktop"), os.path.join(home, "Downloads"), os.path.join(home, "Documents"),
+             os.path.join(PF, "WindowsApps"), os.path.join(PF, "Common Files"),
+             os.path.join(PF86, "Common Files"), os.path.dirname(home)]
+    broad = {os.path.normcase(os.path.normpath(r)) for r in roots if r}
+    broad |= {os.path.normcase(d) for d in _drives()}
+    return frozenset(broad)
+
+
+def _is_broad(folder):
+    f = os.path.normcase(os.path.normpath(folder))
+    if f in _broad_folders():
+        return True
+    windir = os.path.normcase(os.environ.get("SystemRoot", r"C:\Windows"))
+    return f == windir or f.startswith(windir + os.sep)
+
+
+def app_family(path):
+    """Describe the app family of an Always-allowed exe.
+
+    Returns {"exact": normcase path, "root": folder to allow or None,
+             "pattern": compiled regex matching any exe of the family}.
+    """
+    path = os.path.normpath(path)
+    parts = path.split(os.sep)
+    exact = os.path.normcase(path)
+    # deepest version-like segment (not the exe name itself)
+    for i in range(len(parts) - 2, 0, -1):
+        seg = parts[i]
+        pkg = _PACKAGE_SEG.match(seg)
+        if pkg:
+            parent = os.sep.join(parts[:i])
+            rx = (re.escape(os.path.normcase(parent) + os.sep) + re.escape(pkg.group("name").lower()) +
+                  r"_[^\\/]+_" + re.escape(pkg.group("pub").lower()) + r"[\\/]")
+            # the package folder itself changes name on update: allow the package
+            # folder that exists right now (listing WindowsApps may be denied)
+            return {"exact": exact, "root": os.sep.join(parts[:i + 1]), "pattern": re.compile(rx)}
+        if _VERSION_SEG.match(seg):
+            parent = os.sep.join(parts[:i])
+            if _is_broad(parent):
+                break
+            return {"exact": exact, "root": parent,
+                    "pattern": re.compile(re.escape(os.path.normcase(parent) + os.sep))}
+    folder = os.path.dirname(path)
+    if not folder or _is_broad(folder):
+        return {"exact": exact, "root": None, "pattern": re.compile(re.escape(exact) + "$")}
+    return {"exact": exact, "root": folder, "pattern": re.compile(re.escape(os.path.normcase(folder) + os.sep))}
+
+
+def family_matcher(always_allow=(), folders=()):
+    """A function telling whether an exe path belongs to an Always-allowed app
+    family or lies inside one of `folders` (the game, its launchers)."""
+    patterns = [app_family(p)["pattern"] for p in always_allow if p]
+    prefixes = [os.path.normcase(os.path.normpath(f)) + os.sep for f in folders if f]
+
+    def match(exe):
+        e = os.path.normcase(os.path.normpath(exe))
+        return any(e.startswith(p) for p in prefixes) or any(rx.match(e) for rx in patterns)
+    return match
+
+
+def running_exes():
+    """Paths of every running program whose path can be read."""
+    paths = set()
+    if not psutil:
+        return paths
+    for p in psutil.process_iter(["exe"]):
+        try:
+            if p.info["exe"]:
+                paths.add(p.info["exe"])
+        except (psutil.Error, OSError):
+            pass
+    return paths
+
+
+def always_allow_paths(always_allow, running=None):
+    """Every exe of every Always-allowed app family that exists or runs now."""
+    paths = []
+    for entry in always_allow:
+        if not entry:
+            continue
+        fam = app_family(entry)
+        if os.path.isfile(entry):
+            paths.append(entry)
+        root = fam["root"]
+        # a versioned root is used even if the saved exe is gone (the app updated);
+        # a plain folder only when the saved exe is still there
+        if root and os.path.isdir(root) and (os.path.isfile(entry) or root != os.path.dirname(os.path.normpath(entry))):
+            paths += collect_exes([root], limit=2000)
+    match = family_matcher(always_allow)
+    for exe in (running_exes() if running is None else running):
+        if match(exe):
+            paths.append(exe)
+    return paths
+
+
+# ------------------------------------------------------- running game detection
+
+# programs in a game folder that do not mean the game itself is running
+_NOT_THE_GAME = re.compile(
+    r"(crash|report|unins|setup|install|redist|vc_?redist|dxsetup|dotnet|updater|prereq|"
+    r"easyanticheat_|eac_launcher|be(service|launcher)|ue4prereq|helper|cefprocess|webhelper)", re.I)
+
+
+# Steam / folder entries that run all day and are not games: never auto-start for them
+NOT_GAMES = ("wallpaper engine", "lossless scaling", "steamvr", "soundpad", "obs studio", "rainmeter",
+             "vtube studio", "spacewar", "steamworks", "desktop mate", "fpsvr", "voicemod", "streamlabs")
+
+
+def is_not_a_game(name):
+    n = (name or "").lower()
+    return any(w in n for w in NOT_GAMES)
+
+
+def is_game_exe(exe):
+    return not _NOT_THE_GAME.search(os.path.basename(exe))
+
+
+def running_game(game_list, running=None):
+    """The first game in `game_list` with a program running from its install folder."""
+    running = running_exes() if running is None else running
+    exes = [os.path.normcase(os.path.normpath(e)) for e in running if is_game_exe(e)]
+    for g in game_list:
+        for folder in g.get("folders", []):
+            if not folder or _is_broad(folder):
+                continue
+            prefix = os.path.normcase(os.path.normpath(folder)) + os.sep
+            if any(e.startswith(prefix) for e in exes):
+                return g
+    return None
+
+
+def game_is_running(game, running=None):
+    return running_game([game], running) is not None
+
+
 def allowed_for(game, mode, always_allow=()):
     """Every exe that may use the network while `game` runs in `mode`.
 
     mode "squad": game + launcher + anti-cheat + Discord + browsers
     mode "focus": game + launcher + anti-cheat only
+    Always-allowed apps are added as whole app families (see app_family).
     """
     folders = list(game["folders"]) + list(game.get("launchers", [])) + ANTICHEAT_DIRS
     paths = collect_exes(folders)
     if mode == "squad":
         paths += discord_paths() + browser_paths()
-    paths += [p for p in always_allow if os.path.isfile(p)]
+    paths += always_allow_paths(always_allow)
     unique, seen = [], set()
     for p in paths:
         k = os.path.normcase(os.path.normpath(p))

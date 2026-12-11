@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0 - 2026-12-11
+
+- **Tray icon**: closing the window keeps LagLock running next to the clock. Click the icon to open it; right-click for **Back to normal**, **Automatic game mode** and **Quit**. Switch it off in Settings
+- **Automatic game mode**: when a game from your list starts, LagLock turns on that game's last gaming mode (Squad or Focus), **Boost** and the tunnel it used last time. When the game closes, gaming mode, Boost and the tunnel are turned off again. Switch it off in Settings or from the tray
+- **Always allowed works after updates**: an entry now allows the whole app (for example Claude, Discord or Overwolf), including the new version folder an update installs (`app-1.2.3`, `0.270.0.12`, Store packages). While a gaming mode is on, programs of an always-allowed app or of the game that start from a new folder are allowed within seconds
+- Fixed: apps on the Always allowed list (such as Claude, or Overwolf apps like Valorant trackers) were still blocked when they ran from a different exe or folder than the one saved in the list
+
 ## 1.5.0 - 2026-12-08
 
 - **Game tunnel** tab: route your game through your own WireGuard server close to the game's servers for lower, steadier ping
