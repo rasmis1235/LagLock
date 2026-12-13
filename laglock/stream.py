@@ -541,12 +541,19 @@ def set_encoder(cl, enc, bitrate):
 
 
 def _has_nvidia():
-    try:
-        out = subprocess.run(["wmic", "path", "win32_VideoController", "get", "name"], capture_output=True,
-                             text=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-        return "nvidia" in out.lower()
-    except (OSError, subprocess.SubprocessError):
-        return False
+    """True if an NVIDIA GPU is present. wmic is gone from current Windows 11, so try
+    nvidia-smi first, then PowerShell's CIM query, then wmic for older systems."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for cmd in (["nvidia-smi", "-L"],
+                ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"],
+                ["wmic", "path", "win32_VideoController", "get", "name"]):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=15, creationflags=flags).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if "nvidia" in out.lower():
+            return True
+    return False
 
 
 # ------------------------------------------------------------------ YouTube (no extra libraries)
