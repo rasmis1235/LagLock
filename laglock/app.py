@@ -17,7 +17,7 @@ try:
 except ImportError:
     psutil = None
 
-from . import APP_NAME, AUTHOR, REPO_URL, __version__, boost, firewall, games, tray, tunnel, updater
+from . import APP_NAME, AUTHOR, REPO_URL, __version__, boost, firewall, games, stream, tray, tunnel, updater
 from .config import CONFIG_DIR, Config
 from .shaper import HAVE_WINDIVERT, Shaper
 
@@ -90,19 +90,20 @@ def parse_path_list(text):
 class BulkEditDialog(tk.Toplevel):
     """Edit a list of program paths as plain text, one per line."""
 
-    def __init__(self, parent, title, paths):
+    def __init__(self, parent, title, paths, plain=False, intro=None):
         super().__init__(parent)
         self.title(title)
         self.transient(parent)
         self.geometry("760x420")
         self.minsize(480, 260)
         self.result = None
+        self.plain = plain  # plain text lines, not program paths
 
         body = ttk.Frame(self, padding=16)
         body.pack(fill="both", expand=True)
         ttk.Label(body, style="Muted.TLabel",
-                  text="One program path per line. Paste or type freely. Quotes are removed, "
-                       "lines starting with # are ignored, %VARIABLES% are expanded.").pack(anchor="w")
+                  text=intro or "One program path per line. Paste or type freely. Quotes are removed, "
+                                "lines starting with # are ignored, %VARIABLES% are expanded.").pack(anchor="w")
 
         box = ttk.Frame(body)
         box.pack(fill="both", expand=True, pady=8)
@@ -128,6 +129,10 @@ class BulkEditDialog(tk.Toplevel):
         self.grab_set()
 
     def _ok(self):
+        if self.plain:
+            self.result = self.text.get("1.0", "end").splitlines()
+            self.destroy()
+            return
         paths = parse_path_list(self.text.get("1.0", "end"))
         missing = [p for p in paths if not os.path.isfile(p)]
         if missing:
@@ -570,6 +575,9 @@ class LagLockApp:
         self._suppressed = None     # game the user switched off by hand while it runs
         self._hidden = False        # window hidden in the tray
         self.tray = None
+        self._stream_log = []       # messages from stream threads, shown by _tick
+        self.obs = stream.OBS()
+        self.kit = stream.StreamKit(self.stream_settings, self.obs, log=self._stream_log.append)
 
         root.title(f"{APP_NAME} {__version__}")
         root.geometry("1040x740")
@@ -586,6 +594,7 @@ class LagLockApp:
         self._start_tray()
         root.after(300, self._check_leftover_gaming)
         root.after(800, self._startup_install_and_update)
+        root.after(1200, self._start_stream_kit)
 
     # -------------------------------------------------------------- look
 
@@ -611,7 +620,7 @@ class LagLockApp:
         header = ttk.Frame(self.root, padding=(16, 12, 16, 4))
         header.pack(fill="x")
         ttk.Label(header, text=APP_NAME, style="Brand.TLabel").pack(side="left")
-        ttk.Label(header, text="  block apps · limit speed · gaming modes · boost · game tunnel", style="Muted.TLabel").pack(
+        ttk.Label(header, text="  block apps · limit speed · gaming modes · boost · game tunnel · stream", style="Muted.TLabel").pack(
             side="left", pady=(8, 0))
         self.lbl_gaming = ttk.Label(header, style="Status.TLabel")
         self.lbl_gaming.pack(side="right")
@@ -628,6 +637,7 @@ class LagLockApp:
         nb.pack(fill="both", expand=True, padx=12, pady=8)
         nb.add(self._build_gaming(nb), text="  Gaming mode  ")
         nb.add(self._build_tunnel(nb), text="  Game tunnel  ")
+        nb.add(self._build_stream(nb), text="  Stream  ")
         nb.add(self._build_apps(nb), text="  Apps  ")
         nb.add(self._build_settings(nb), text="  Settings  ")
         nb.add(self._build_about(nb), text="  About  ")
@@ -1182,9 +1192,12 @@ class LagLockApp:
     def _start_gaming_for(self, game, mode, auto=False, then=None):
         state = self.cfg["gaming"]
         always = list(self.cfg["always_allow"])
+        stream_apps = self.stream_settings()["allow_apps"]
 
         def work():
             allowed = games.allowed_for(game, mode, always)
+            if stream_apps:  # OBS & co. and LagLock's own alert bot keep internet
+                allowed += stream.streaming_app_paths()
             wg = tunnel.wireguard_exe()
             if wg:  # a game tunnel's encrypted packets are sent by wireguard.exe
                 allowed.append(wg)
@@ -1248,6 +1261,7 @@ class LagLockApp:
         candidates = self._game_candidates() if (auto_on and not state["active"]) else []
         always = list(self.cfg["always_allow"])
         allowed = set(self._allowed)
+        stream_dirs = [d for d in stream.STREAM_DIRS if os.path.isdir(d)] if self.stream_settings()["allow_apps"] else []
 
         def work():
             running = games.running_exes()
@@ -1256,7 +1270,8 @@ class LagLockApp:
                 game = {"folders": state.get("folders") or []}
                 if game["folders"]:
                     result["running"] = games.game_is_running(game, running)
-                match = games.family_matcher(always, (state.get("folders") or []) + (state.get("launchers") or []))
+                match = games.family_matcher(always, (state.get("folders") or []) + (state.get("launchers") or []) +
+                                             stream_dirs)
                 new = [e for e in running if os.path.normcase(os.path.normpath(e)) not in allowed and match(e)]
                 if new:
                     firewall.gaming_allow(new)
@@ -1328,6 +1343,7 @@ class LagLockApp:
 
         def boost_step():
             self.start_boost(then=tunnel_step, quiet=True)
+        self._auto_scene("Live Game")
         self._start_gaming_for(game, mode, auto=True, then=boost_step)
 
     def _auto_stop(self):
@@ -1345,6 +1361,7 @@ class LagLockApp:
         def tunnel_step():
             if mine:
                 self._disconnect_quiet(mine)
+        self._auto_scene("BRB")
         self.stop_gaming(by_hand=False, then=lambda: self.stop_boost(then=tunnel_step, quiet=True))
 
     def _check_leftover_gaming(self):
@@ -1369,6 +1386,388 @@ class LagLockApp:
                 self.stop_gaming()
 
     # --------------------------------------------------------- apps tab
+
+    # -------------------------------------------------------- stream tab
+
+    def stream_settings(self):
+        return stream.settings(self.cfg["stream"])
+
+    def _set_stream(self, key, value):
+        self.cfg["stream"] = dict(self.cfg["stream"], **{key: value})
+        self.cfg.save()
+        self.kit.push_state()
+
+    def _youtube(self):
+        return stream.YouTube(self.stream_settings()["client_secret"])
+
+    def _build_stream(self, parent):
+        tab = ttk.Frame(parent, padding=12)
+        tab.columnconfigure(0, weight=1, uniform="s")
+        tab.columnconfigure(1, weight=1, uniform="s")
+        s = self.stream_settings()
+        left = ttk.Frame(tab)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        right = ttk.Frame(tab)
+        right.grid(row=0, column=1, sticky="nsew")
+
+        # 1. streaming apps keep internet
+        ttk.Label(left, text="Streaming apps in gaming modes", style="Title.TLabel").pack(anchor="w")
+        self.stream_allow_var = tk.BooleanVar(value=s["allow_apps"])
+        found = stream.installed_streaming_apps()
+        ttk.Checkbutton(left, variable=self.stream_allow_var,
+                        text="Keep OBS, Streamlabs, XSplit, Twitch Studio and the alert bot online",
+                        command=lambda: self._set_stream("allow_apps", bool(self.stream_allow_var.get()))).pack(
+            anchor="w", pady=(4, 0))
+        ttk.Label(left, style="Muted.TLabel", wraplength=440, justify="left",
+                  text="Found: " + (", ".join(found) if found else "no streaming app yet") +
+                       ". Squad and Focus mode block everything else, so your stream never drops.").pack(
+            anchor="w", pady=(2, 0))
+
+        # 2. OBS
+        ttk.Separator(left).pack(fill="x", pady=12)
+        ttk.Label(left, text="OBS Studio", style="Title.TLabel").pack(anchor="w")
+        self.lbl_obs = ttk.Label(left, style="Status.TLabel", text="Checking OBS…", wraplength=440, justify="left")
+        self.lbl_obs.pack(anchor="w", pady=(2, 6))
+        row = ttk.Frame(left)
+        row.pack(fill="x")
+        ttk.Button(row, text="Set up OBS connection", command=self.obs_connect).pack(side="left")
+        ttk.Button(row, text="Open OBS", command=self.obs_open).pack(side="left", padx=6)
+        ttk.Button(row, text="Build stream scenes", command=self.obs_build).pack(side="left")
+        row = ttk.Frame(left)
+        row.pack(fill="x", pady=(8, 0))
+        self.scene_buttons = {}
+        for name in stream.SCENES:
+            b = ttk.Button(row, text=name, command=lambda n=name: self.obs_scene(n))
+            b.pack(side="left", fill="x", expand=True, padx=(0, 4))
+            self.scene_buttons[name] = b
+        row = ttk.Frame(left)
+        row.pack(fill="x", pady=(6, 0))
+        ttk.Button(row, text="▶  Start streaming", style="Big.TButton",
+                   command=lambda: self.obs_stream(True)).pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="■  Stop streaming", style="Big.TButton",
+                   command=lambda: self.obs_stream(False)).pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.auto_scene_var = tk.BooleanVar(value=s["auto_scenes"])
+        ttk.Checkbutton(left, variable=self.auto_scene_var,
+                        text="While streaming: game starts → Live Game, game closes → BRB",
+                        command=lambda: self._set_stream("auto_scenes", bool(self.auto_scene_var.get()))).pack(
+            anchor="w", pady=(8, 0))
+        ttk.Label(left, style="Muted.TLabel", wraplength=440, justify="left",
+                  text="Build stream scenes makes the scene collection 'LagLock Stream': Starting Soon (countdown + "
+                       "highlight clips), Live Game (game capture + overlay), BRB and Ending. Set your stream key "
+                       "in OBS under Settings → Stream (or Connect account).").pack(anchor="w", pady=(6, 0))
+
+        # 3. alerts + chat bot
+        ttk.Label(right, text="YouTube alerts and chat bot", style="Title.TLabel").pack(anchor="w")
+        self.lbl_bot = ttk.Label(right, style="Status.TLabel", text="", wraplength=440, justify="left")
+        self.lbl_bot.pack(anchor="w", pady=(2, 6))
+        row = ttk.Frame(right)
+        row.pack(fill="x")
+        ttk.Button(row, text="Google client file…", command=self.yt_pick_secret).pack(side="left")
+        ttk.Button(row, text="Sign in to YouTube", command=self.yt_sign_in).pack(side="left", padx=6)
+        ttk.Button(row, text="Sign out", command=self.yt_sign_out).pack(side="left")
+        row = ttk.Frame(right)
+        row.pack(fill="x", pady=(6, 0))
+        ttk.Button(row, text="▶  Start alerts", style="Big.TButton", command=self.bot_start).pack(
+            side="left", fill="x", expand=True)
+        ttk.Button(row, text="■  Stop alerts", style="Big.TButton", command=self.bot_stop).pack(
+            side="left", fill="x", expand=True, padx=(6, 0))
+        self.thank_var = tk.BooleanVar(value=s["thank"])
+        ttk.Checkbutton(right, variable=self.thank_var,
+                        text="Thank new subscribers, Super Chats and members in live chat",
+                        command=lambda: self._set_stream("thank", bool(self.thank_var.get()))).pack(anchor="w", pady=(8, 0))
+
+        grid = ttk.Frame(right)
+        grid.pack(fill="x", pady=(6, 0))
+        grid.columnconfigure(1, weight=1)
+        ttk.Label(grid, text="Like/subscribe reminder every").grid(row=0, column=0, sticky="w")
+        self.promo_var = tk.StringVar(value=str(s["promo_min"]))
+        sp = ttk.Spinbox(grid, from_=0, to=120, width=5, textvariable=self.promo_var,
+                         command=lambda: self._set_stream("promo_min", self._int(self.promo_var, 15)))
+        sp.grid(row=0, column=1, sticky="w", padx=6)
+        sp.bind("<FocusOut>", lambda e: self._set_stream("promo_min", self._int(self.promo_var, 15)))
+        ttk.Label(grid, text="min (0 = off)", style="Muted.TLabel").grid(row=0, column=2, sticky="w")
+        ttk.Label(grid, text="Overlay colours").grid(row=1, column=0, sticky="w", pady=4)
+        self.theme_var = tk.StringVar(value=s["theme"])
+        cb = ttk.Combobox(grid, values=["fire", "purple", "ice", "green"], width=10, state="readonly",
+                          textvariable=self.theme_var)
+        cb.grid(row=1, column=1, sticky="w", padx=6)
+        cb.bind("<<ComboboxSelected>>", lambda e: self._set_stream("theme", self.theme_var.get()))
+        ttk.Label(grid, text="Tagline").grid(row=2, column=0, sticky="w")
+        self.tagline_var = tk.StringVar(value=s["texts"]["tagline"])
+        ent = ttk.Entry(grid, textvariable=self.tagline_var, width=26)
+        ent.grid(row=2, column=1, columnspan=2, sticky="we", padx=6)
+        ent.bind("<FocusOut>", lambda e: self._set_text("tagline", self.tagline_var.get()))
+        ent.bind("<Return>", lambda e: self._set_text("tagline", self.tagline_var.get()))
+
+        row = ttk.Frame(right)
+        row.pack(fill="x", pady=(6, 0))
+        ttk.Button(row, text="Highlight clips folder…", command=self.stream_clips).pack(side="left")
+        ttk.Button(row, text="Edit texts and messages…", command=self.stream_texts).pack(side="left", padx=6)
+        self.lbl_clips = ttk.Label(right, style="Muted.TLabel", wraplength=440,
+                                   text=self._clips_text(s["clips"]))
+        self.lbl_clips.pack(anchor="w", pady=(2, 0))
+
+        ttk.Separator(right).pack(fill="x", pady=10)
+        ttk.Label(right, text="Test an alert (only on your overlay)", style="Muted.TLabel").pack(anchor="w")
+        row = ttk.Frame(right)
+        row.pack(fill="x", pady=(4, 0))
+        for label, kind in (("🔔 Sub", "sub"), ("💸 Super Chat", "superchat"), ("👑 Member", "member"),
+                            ("👍 Likes", "like"), ("💬 Chat", "chat")):
+            ttk.Button(row, text=label, command=lambda k=kind: self.kit.fake(k)).pack(
+                side="left", fill="x", expand=True, padx=(0, 4))
+        row = ttk.Frame(right)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Button(row, text="Open control panel", command=lambda: webbrowser.open(self.kit.url("control.html"))).pack(
+            side="left")
+        ttk.Button(row, text="Preview overlays", command=lambda: webbrowser.open(self.kit.url("screen.html?mode=starting"))).pack(
+            side="left", padx=6)
+        ttk.Button(row, text="Copy overlay links", command=self.stream_copy_links).pack(side="left")
+        self._render_bot_label()
+        return tab
+
+    @staticmethod
+    def _int(var, default):
+        try:
+            return max(0, int(var.get()))
+        except (ValueError, tk.TclError):
+            return default
+
+    def _set_text(self, key, value):
+        texts = dict(self.cfg["stream"].get("texts") or {})
+        texts[key] = value
+        self._set_stream("texts", texts)
+
+    def _clips_text(self, folder):
+        if not folder:
+            return "No clips folder: the phone frame on Starting/BRB screens is hidden."
+        n = len(stream.clip_files(folder))
+        return f"Clips: {folder} ({n} videos)"
+
+    def _start_stream_kit(self):
+        try:
+            self.kit.start_server()
+        except OSError as e:
+            self.set_status(f"Stream overlays could not start on port {self.stream_settings()['port']}: {e}")
+            return
+        yt = self._youtube()
+        if self.cfg["stream"].get("bot_on") and yt.signed_in():
+            self.kit.start_bot(yt)
+
+    def _refresh_stream_state(self):
+        if not hasattr(self, "lbl_obs"):
+            return
+
+        def done(st):
+            if st.get("connected"):
+                live = "● LIVE " + st["time"] if st["streaming"] else "Connected, not streaming"
+                warn = "  (reconnecting…)" if st.get("reconnecting") else ""
+                self.lbl_obs.configure(text=f"{live}{warn} · scene: {st['scene']} · dropped frames {st['dropped_pct']}%",
+                                       foreground=BAD if st["streaming"] else OK)
+                for name, b in self.scene_buttons.items():
+                    b.configure(style="Accent.TButton" if name == st["scene"] else "TButton")
+            else:
+                ws = stream.obs_ws_settings()
+                if not stream.find_obs_exe():
+                    text = "OBS Studio is not installed (free at obsproject.com)."
+                elif not ws or not ws["enabled"]:
+                    text = "OBS remote control is off: click Set up OBS connection."
+                elif not stream.obs_running():
+                    text = "OBS is closed: click Open OBS."
+                else:
+                    text = "Cannot reach OBS: " + st.get("error", "")
+                self.lbl_obs.configure(text=text, foreground=WARN)
+            self._render_bot_label()
+        self.run_bg(self.obs.status, done, self.status.cget("text"), exclusive=False)
+
+    def _render_bot_label(self):
+        st = self.kit.state
+        yt = self._youtube()
+        if not self.stream_settings()["client_secret"]:
+            text, color = "Step 1: pick your Google OAuth client file (see README → Stream).", WARN
+        elif not yt.signed_in():
+            text, color = "Step 2: sign in to YouTube.", WARN
+        elif not self.kit.bot_running():
+            text, color = "Signed in. Alerts are off.", "#6b7280"
+        elif st["live"]:
+            text, color = (f"● Watching {st['channel']} live · {st['viewers']} watching · {st['likes']} likes · "
+                           f"API {st['quota_used']}/10000"), OK
+        else:
+            text, color = f"Waiting for {st['channel'] or 'your channel'} to go live…", ACCENT
+        if st.get("error"):
+            text += "\n" + st["error"]
+            color = BAD if not st["live"] else color
+        self.lbl_bot.configure(text=text, foreground=color)
+
+    def obs_connect(self):
+        if not stream.find_obs_exe():
+            if messagebox.askyesno(APP_NAME, "OBS Studio is not installed. Open obsproject.com to download it "
+                                             "(free)?", parent=self.root):
+                webbrowser.open("https://obsproject.com/download")
+            return
+        ws = stream.obs_ws_settings()
+        if ws and ws["enabled"]:
+            self.set_status("OBS remote control is already on.")
+            return
+        try:
+            stream.enable_obs_ws()
+        except RuntimeError as e:
+            messagebox.showinfo(APP_NAME, str(e), parent=self.root)
+            return
+        self.set_status("OBS remote control switched on. Open OBS, then click Build stream scenes.")
+
+    def obs_open(self):
+        try:
+            stream.start_obs()
+            self.set_status("Opening OBS…")
+        except RuntimeError as e:
+            messagebox.showinfo(APP_NAME, str(e), parent=self.root)
+
+    def obs_build(self):
+        st = self.obs.status()
+        if not st.get("connected"):
+            messagebox.showinfo(APP_NAME, "Open OBS first (and click Set up OBS connection if you have not).",
+                                parent=self.root)
+            return
+        if st.get("streaming") and not messagebox.askyesno(
+                APP_NAME, "OBS is streaming right now. Building scenes switches the scene collection and viewers "
+                          "will see it. Continue?", parent=self.root):
+            return
+        game = self.selected_game() or {}
+        exe = None
+        for folder in game.get("folders", []):
+            cands = [e for e in games.collect_exes([folder], limit=200) if games.is_game_exe(e)]
+            if cands:
+                exe = max(cands, key=lambda e: os.path.getsize(e) if os.path.exists(e) else 0)
+                break
+        s = self.stream_settings()
+
+        def done(msg):
+            self.set_status(msg + (f" Game capture: {os.path.basename(exe)}." if exe else
+                                   " Game capture: any full-screen game."))
+        self.run_bg(lambda: self.obs.setup(s["port"], exe, s["fps"], s["bitrate"]), done, "Building OBS scenes…")
+
+    def obs_scene(self, name):
+        self.run_bg(lambda: self.obs.scene(name), lambda _: self._refresh_stream_state(), f"Switching to {name}…",
+                    exclusive=False)
+
+    def obs_stream(self, on):
+        if on and not messagebox.askyesno(APP_NAME, "Start streaming in OBS now? Viewers see whatever OBS shows.",
+                                          parent=self.root):
+            return
+        self.run_bg(self.obs.start_stream if on else self.obs.stop_stream, lambda _: self._refresh_stream_state(),
+                    "Starting stream…" if on else "Stopping stream…", exclusive=False)
+
+    def _auto_scene(self, name):
+        if not self.stream_settings()["auto_scenes"]:
+            return
+
+        def work():
+            st = self.obs.status()
+            if st.get("connected") and st.get("streaming") and st.get("scene") != name and \
+                    st.get("scene") in stream.SCENES:
+                self.obs.scene(name)
+                return name
+            return None
+        self.run_bg(work, lambda n: n and self.set_status(f"Stream switched to {n}."), self.status.cget("text"),
+                    exclusive=False)
+
+    def yt_pick_secret(self):
+        path = filedialog.askopenfilename(title="Google OAuth client (client_secret.json)", parent=self.root,
+                                          filetypes=[("JSON", "*.json")])
+        if not path:
+            return
+        dest = os.path.join(CONFIG_DIR, "stream", "client_secret.json")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = f.read()
+            stream.YouTube(path)._client()  # checks it is an OAuth client
+            with open(dest, "w", encoding="utf-8") as f:
+                f.write(data)
+        except (OSError, RuntimeError) as e:
+            messagebox.showerror(APP_NAME, str(e), parent=self.root)
+            return
+        self._set_stream("client_secret", dest)
+        self._render_bot_label()
+        self.set_status("Google client saved. Now click Sign in to YouTube.")
+
+    def yt_sign_in(self):
+        yt = self._youtube()
+
+        def done(ch):
+            self.set_status(f"Signed in to YouTube as {ch['title']} ({ch['subs']} subscribers).")
+            self._render_bot_label()
+        self.run_bg(yt.sign_in, done, "Sign in in your browser (pick your channel's Google account)…")
+
+    def yt_sign_out(self):
+        self.kit.stop_bot()
+        self._youtube().sign_out()
+        self._set_stream("bot_on", False)
+        self._render_bot_label()
+        self.set_status("Signed out of YouTube.")
+
+    def bot_start(self):
+        yt = self._youtube()
+        if not yt.signed_in():
+            messagebox.showinfo(APP_NAME, "Sign in to YouTube first.", parent=self.root)
+            return
+        self._start_stream_kit_server_only()
+        self.kit.start_bot(yt)
+        self._set_stream("bot_on", True)
+        self._render_bot_label()
+        self.set_status("Alerts on: LagLock waits for your live broadcast and shows its events on stream.")
+
+    def _start_stream_kit_server_only(self):
+        try:
+            self.kit.start_server()
+        except OSError:
+            pass
+
+    def bot_stop(self):
+        self.kit.stop_bot()
+        self._set_stream("bot_on", False)
+        self._render_bot_label()
+        self.set_status("Alerts off.")
+
+    def stream_clips(self):
+        folder = filedialog.askdirectory(title="Folder with highlight clips (.mp4)", parent=self.root)
+        if folder is None:
+            return
+        self._set_stream("clips", os.path.normpath(folder) if folder else "")
+        self.lbl_clips.configure(text=self._clips_text(self.stream_settings()["clips"]))
+
+    def stream_texts(self):
+        s = self.stream_settings()
+        lines = ["# One line per text: key = text. {name}, {amount}, {likes} are filled in.", ""]
+        lines += [f"{k} = {v}" for k, v in s["texts"].items()]
+        dlg = BulkEditDialog(self.root, "Stream texts and chat messages", lines, plain=True,
+                             intro="Overlay texts and chat messages. Keep the key before =, change the text after it.")
+        self.root.wait_window(dlg)
+        if dlg.result is None:
+            return
+        texts = {}
+        for line in dlg.result:
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                if k.strip() in stream.DEFAULTS["texts"]:
+                    texts[k.strip()] = v.strip()
+        self._set_stream("texts", dict(self.cfg["stream"].get("texts") or {}, **texts))
+        self.tagline_var.set(self.stream_settings()["texts"]["tagline"])
+        self.set_status(f"Saved {len(texts)} stream texts.")
+
+    def stream_copy_links(self):
+        links = "\n".join([
+            "Starting Soon: " + self.kit.url("screen.html?mode=starting&min=5"),
+            "Game overlay:  " + self.kit.url("game.html"),
+            "Loading:       " + self.kit.url("screen.html?mode=loading"),
+            "BRB:           " + self.kit.url("screen.html?mode=brb"),
+            "Ending:        " + self.kit.url("screen.html?mode=ending"),
+            "Control panel: " + self.kit.url("control.html"),
+        ])
+        self.root.clipboard_clear()
+        self.root.clipboard_append(links)
+        self.set_status("Overlay links copied (Browser Source, 1920 × 1080).")
+
 
     def _build_apps(self, parent):
         tab = ttk.Frame(parent, padding=12)
@@ -1852,8 +2251,11 @@ class LagLockApp:
         self.run_bg(self._scan_net_apps, done, self.status.cget("text"), exclusive=False)
         self.update_labels()
         self._ticks += 1
-        if self._ticks % 2 == 1:  # every 4 s: tunnel status
+        while self._stream_log:
+            self.set_status(self._stream_log.pop(0))
+        if self._ticks % 2 == 1:  # every 4 s: tunnel and stream status
             self._refresh_tunnel_state()
+            self._refresh_stream_state()
         else:                     # every 4 s: did a game start or close?
             self._watch_games()
         self.root.after(2000, self._tick)
@@ -1980,6 +2382,8 @@ class LagLockApp:
             self.root.after_cancel(self._update_job)
         if self.tray:
             self.tray.stop()
+        self.kit.stop_bot()
+        self.kit.stop_server()
         self.shaper.stop()
         self.root.destroy()
 

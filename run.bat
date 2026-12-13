@@ -9,7 +9,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-python -c "import pydivert, psutil" >nul 2>nul
+python -c "import pydivert, psutil, obsws_python" >nul 2>nul
 if errorlevel 1 (
     echo Installing requirements...
     python -m pip install -r requirements.txt

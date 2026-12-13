@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.0 - 2026-12-13
+
+- **Stream tab** for streaming while you game:
+  - **Streaming apps stay online in gaming modes**: OBS (and its browser sources), Streamlabs, XSplit, Twitch Studio and LagLock's alert bot are allowed in Squad and Focus mode (on by default)
+  - **OBS setup in one click**: switches on OBS's remote control and builds the *LagLock Stream* scene collection with animated Starting Soon (countdown + highlight clips), Live Game (game capture + overlay, animated fallback when the game is not on screen), BRB and Ending scenes; sets 1080p, NVENC or x264 and the bitrate
+  - Scene buttons, Start/Stop streaming and live stream health (dropped frames) in LagLock; **scenes switch by themselves** when the game starts (Live Game) and closes (BRB)
+  - **Free YouTube alerts and chat bot** with your own Google sign-in: new subscribers, Super Chats and Super Stickers (name, amount, message), members and like goals pop up on stream with sound and confetti; live chat on screen; thank-you messages and like/subscribe reminders in chat
+  - Overlay colours, tagline, clips folder and every text and chat message can be changed; test buttons and a control panel page (dockable in OBS)
+- New requirement: `obsws-python`
+
 ## 1.6.0 - 2026-12-11
 
 - **Tray icon**: closing the window keeps LagLock running next to the clock. Click the icon to open it; right-click for **Back to normal**, **Automatic game mode** and **Quit**. Switch it off in Settings

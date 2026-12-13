@@ -1,0 +1,101 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>LagLock game overlay</title>
+<link rel="stylesheet" href="common.css">
+<style>
+/* Kept to the right edge and bottom-right corner, which most game HUDs leave free
+   (minimap top-left, score top-centre, killfeed top-right, abilities bottom-centre). */
+#panel { position: absolute; right: 26px; bottom: 26px; width: 440px; padding: 16px 18px 18px; display: grid; gap: 12px;
+  animation: rise .9s cubic-bezier(.2,1.3,.4,1) both; }
+@keyframes rise { from { transform: translateY(160px); opacity: 0; } }
+.head { display: flex; align-items: center; gap: 14px; }
+.title { font-size: 28px; font-weight: 800; letter-spacing: .5px; line-height: 1; }
+.sub { font-size: 17px; color: var(--muted); margin-top: 5px; display: flex; gap: 8px; align-items: center; }
+.sub .live { color: var(--red); font-weight: 800; letter-spacing: 2px; }
+.ticker { height: 34px; position: relative; overflow: hidden; font-size: 21px; }
+.ticker div { position: absolute; inset: 0; display: flex; align-items: center; gap: 8px; white-space: nowrap;
+  animation: tick .6s cubic-bezier(.2,1.2,.4,1) both; }
+.ticker div.out { animation: tickOut .4s ease-in forwards; }
+.ticker em { font-style: normal; color: var(--gold); font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
+@keyframes tick { from { transform: translateY(100%); opacity: 0; } }
+@keyframes tickOut { to { transform: translateY(-100%); opacity: 0; } }
+.goal-row { display: flex; justify-content: space-between; font-size: 17px; color: var(--muted); margin-bottom: 6px; }
+.goal-row b { color: var(--text); }
+#chat { position: absolute; right: 26px; top: 380px; width: 400px; height: 440px; }
+#nudge { position: absolute; right: 60px; bottom: 250px; display: flex; align-items: center; gap: 12px; padding: 14px 26px;
+  border-radius: 40px; background: #cc0000; font-size: 28px; font-weight: 800; letter-spacing: 1px; opacity: 0; transform: scale(.3); }
+#nudge.show { animation: nudge 5.5s cubic-bezier(.2,1.5,.4,1) forwards; }
+#nudge .bell { display: inline-block; animation: shake .5s 1s 4; }
+#nudge.done { background: #3a3f4a; }
+@keyframes nudge { 0% { opacity: 0; transform: scale(.3) rotate(-10deg); } 10%, 85% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(.6) translateY(30px); } }
+@keyframes shake { 25% { transform: rotate(18deg); } 75% { transform: rotate(-18deg); } }
+#cursor { position: absolute; font-size: 40px; right: 40px; bottom: 210px; opacity: 0; }
+#nudge.show ~ #cursor { animation: click 5.5s ease forwards; }
+@keyframes click { 0%, 15% { opacity: 0; transform: translate(80px, 60px); } 35% { opacity: 1; transform: translate(-60px, -10px); } 42% { transform: translate(-60px, -10px) scale(.8); } 50%, 80% { opacity: 1; transform: translate(-60px, -10px); } 100% { opacity: 0; } }
+</style></head>
+<body>
+<canvas id="fx" class="fx"></canvas>
+<div id="alert-stage"></div>
+<div id="chat" class="chat"></div>
+<div id="nudge"><span class="bell">🔔</span><span id="nudge-text">SUBSCRIBE</span></div>
+<div id="cursor">👆</div>
+<div id="panel" class="glow">
+  <div class="head">
+    <img id="avatar" class="avatar" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ffc531'/%3E%3Cstop offset='.5' stop-color='%23ff5a1f'/%3E%3Cstop offset='1' stop-color='%23ff4655'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' fill='url(%23g)'/%3E%3Ctext x='50' y='64' font-family='Bahnschrift,Arial' font-weight='800' font-size='44' text-anchor='middle' fill='%23fff'%3E%E2%96%B6%3C/text%3E%3C/svg%3E">
+    <div><div class="title" id="name">Live</div>
+      <div class="sub"><span class="live-dot"></span><span class="live">LIVE</span> <span id="tagline"></span> · <span>👁 <span id="viewers">0</span></span></div></div>
+  </div>
+  <div class="ticker" id="ticker"></div>
+  <div>
+    <div class="goal-row"><span>Subscriber goal</span><span><b id="subs">0</b> / <span id="goal">0</span></span></div>
+    <div class="bar"><i id="bar"></i></div>
+  </div>
+</div>
+<script src="common.js"></script>
+<script>
+sizeCanvas($("#fx"));
+const params = new URLSearchParams(location.search);
+if (params.get("chat") === "0") $("#chat").style.display = "none";
+
+function render() {
+  if (STATE.avatar) $("#avatar").src = STATE.avatar;
+  $("#name").textContent = STATE.channel || "Live";
+  $("#tagline").textContent = T("tagline", "Gaming");
+  roll($("#subs"), STATE.subs); $("#goal").textContent = STATE.sub_goal || "-";
+  roll($("#viewers"), STATE.viewers);
+  const pct = STATE.sub_goal ? Math.min(100, (STATE.subs / STATE.sub_goal) * 100) : 0;
+  $("#bar").style.width = pct + "%";
+  $("#bar").parentElement.parentElement.style.display = STATE.sub_goal ? "" : "none";
+}
+onEvent((ev) => {
+  if (ev.type === "state") render();
+  if (ev.type === "chat") addChat($("#chat"), ev);
+});
+
+// rotating ticker
+let ti = 0;
+function tickerItems() {
+  const items = [
+    `🔔 <span>Latest sub</span> <em>${esc(STATE.latest_sub || T("no_sub", "could be you!"))}</em>`,
+    `👍 <span>Likes</span> <em>${(STATE.likes || 0).toLocaleString()}</em> <span>- ${esc(T("like_cta", "hit like!"))}</span>`,
+    `🎯 <em>${esc(T("ticker", "Subscribe for more"))}</em>`,
+  ];
+  if (STATE.latest_superchat) items.splice(1, 0, `💸 <span>Super Chat</span> <em>${esc(STATE.latest_superchat)}</em>`);
+  return items;
+}
+function rotate() {
+  const box = $("#ticker"), old = box.firstElementChild, items = tickerItems();
+  const d = document.createElement("div"); d.innerHTML = items[ti++ % items.length];
+  if (old) { old.classList.add("out"); setTimeout(() => old.remove(), 420); }
+  box.appendChild(d);
+}
+rotate(); setInterval(rotate, 5000);
+
+// subscribe nudge every 4 minutes (first after 20 s)
+function nudge() {
+  const n = $("#nudge"); n.classList.remove("show", "done"); void n.offsetWidth; n.classList.add("show");
+  $("#nudge-text").textContent = "SUBSCRIBE";
+  setTimeout(() => { n.classList.add("done"); $("#nudge-text").textContent = "SUBSCRIBED ✓"; }, 2300);
+}
+setTimeout(nudge, 20000); setInterval(nudge, 240000);
+</script>
+</body></html>

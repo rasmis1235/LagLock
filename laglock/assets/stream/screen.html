@@ -1,0 +1,174 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>LagLock stream screen</title>
+<link rel="stylesheet" href="common.css">
+<style>
+/* Full-screen scenes: ?mode=starting&min=5 | ?mode=brb | ?mode=ending */
+body { background: #07090d; }
+.bg { position: absolute; inset: 0; overflow: hidden;
+  background: radial-gradient(1200px 700px at 15% 20%, color-mix(in srgb, var(--fire) 28%, transparent), transparent 60%),
+              radial-gradient(900px 600px at 90% 90%, color-mix(in srgb, var(--red) 25%, transparent), transparent 60%), #07090d;
+  animation: hue 14s ease-in-out infinite alternate; }
+@keyframes hue { to { background-position: 200px 80px, -150px -60px, 0 0; } }
+.grid { position: absolute; left: -50%; right: -50%; bottom: -10%; height: 70%; transform: perspective(600px) rotateX(62deg);
+  background-image: linear-gradient(color-mix(in srgb, var(--fire) 35%, transparent) 2px, transparent 2px), linear-gradient(90deg, color-mix(in srgb, var(--fire) 35%, transparent) 2px, transparent 2px);
+  background-size: 80px 80px; animation: run 2.2s linear infinite;
+  -webkit-mask: linear-gradient(to top, #000 20%, transparent 95%); }
+@keyframes run { to { background-position: 0 80px, 0 0; } }
+.stripe { position: absolute; top: -20%; width: 160px; height: 140%; background: linear-gradient(180deg, transparent, rgba(255,255,255,.05), transparent);
+  transform: rotate(18deg); animation: drift 9s linear infinite; }
+@keyframes drift { from { left: -15%; } to { left: 115%; } }
+#embers { position: absolute; inset: 0; }
+
+.left { position: absolute; left: 110px; top: 110px; width: 980px; }
+.brand { display: flex; align-items: center; gap: 22px; animation: rise .9s cubic-bezier(.2,1.3,.4,1) both; }
+.brand .avatar { width: 110px; height: 110px; }
+.brand .nm { font-size: 46px; font-weight: 800; letter-spacing: 1px; }
+.brand .tag { font-size: 24px; color: var(--muted); display: flex; gap: 10px; align-items: center; margin-top: 6px; }
+h1 { margin-top: 50px; font-size: 118px; white-space: nowrap; line-height: .9; font-weight: 900; letter-spacing: 2px; text-transform: uppercase;
+  background: linear-gradient(90deg, #fff 0%, var(--gold) 25%, var(--fire) 50%, var(--red) 75%, #fff 100%); background-size: 200% 100%;
+  -webkit-background-clip: text; color: transparent; animation: textflow 5s linear infinite, rise 1s .15s cubic-bezier(.2,1.3,.4,1) both;
+  position: relative; }
+h1::after { content: attr(data-t); position: absolute; left: 4px; top: 0; color: var(--red); opacity: .55; mix-blend-mode: screen;
+  clip-path: inset(40% 0 45% 0); animation: glitch 3.2s steps(1) infinite; -webkit-text-fill-color: var(--red); }
+@keyframes textflow { to { background-position: -200% 0; } }
+@keyframes glitch { 0%, 88%, 100% { transform: none; clip-path: inset(100% 0 0 0); } 90% { transform: translateX(-8px); clip-path: inset(30% 0 50% 0); } 94% { transform: translateX(8px); clip-path: inset(60% 0 20% 0); } }
+@keyframes rise { from { transform: translateY(60px); opacity: 0; } }
+.subtitle { font-size: 38px; margin-top: 22px; color: #ffe2cf; animation: rise 1s .3s both; }
+.row2 { display: flex; gap: 20px; margin-top: 36px; align-items: stretch; }
+.count { margin-top: 0; display: inline-flex; gap: 14px; align-items: baseline; padding: 18px 30px; font-size: 30px; color: var(--muted); animation: rise 1s .45s both; }
+.count b { font-size: 70px; color: #fff; font-variant-numeric: tabular-nums; letter-spacing: 3px; }
+.goal { margin-top: 34px; width: 980px; animation: rise 1s .6s both; }
+.goal .row { display: flex; justify-content: space-between; font-size: 26px; color: var(--muted); margin-bottom: 10px; }
+.goal .row b { color: #fff; } .goal .bar { height: 22px; border-radius: 12px; }
+.cards { display: flex; gap: 20px; animation: rise 1s .75s both; }
+.card { padding: 16px 22px; min-width: 270px; display: flex; flex-direction: column; justify-content: center; font-size: 22px; color: var(--muted); }
+.card em { display: block; font-style: normal; color: var(--gold); font-size: 30px; font-weight: 800; margin-top: 4px; max-width: 280px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top { margin-top: 30px; display: grid; gap: 12px; width: 720px; }
+.top div { display: flex; justify-content: space-between; padding: 14px 22px; font-size: 28px; animation: slideIn .6s both; }
+.top div:nth-child(2) { animation-delay: .15s } .top div:nth-child(3) { animation-delay: .3s } .top div:nth-child(4) { animation-delay: .45s }
+.top em { font-style: normal; color: var(--gold); font-weight: 800; }
+
+.phone { position: absolute; right: 150px; top: 70px; width: 500px; height: 890px; border-radius: 44px; padding: 14px;
+  animation: float 6s ease-in-out infinite, rise 1s .2s both; }
+.phone video { width: 100%; height: 100%; object-fit: cover; border-radius: 32px; background: #000; position: absolute; inset: 14px; width: calc(100% - 28px); height: calc(100% - 28px);
+  transition: opacity .8s; }
+.phone .lbl { position: absolute; left: 50%; bottom: -54px; transform: translateX(-50%); font-size: 22px; color: var(--muted); white-space: nowrap; }
+@keyframes float { 50% { transform: translateY(-14px) rotate(.6deg); } }
+#chat { position: absolute; left: 110px; bottom: 90px; width: 900px; height: 210px; }
+.marquee { position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(90deg, var(--red), var(--fire));
+  overflow: hidden; display: flex; align-items: center; font-size: 28px; font-weight: 800; letter-spacing: 2px; }
+.marquee span { white-space: nowrap; animation: mq 28s linear infinite; padding-left: 100%; }
+@keyframes mq { to { transform: translateX(-100%); } }
+</style></head>
+<body>
+<div class="bg"><div class="stripe"></div><div class="stripe" style="animation-delay:-4.5s"></div><div class="grid"></div></div>
+<canvas id="embers"></canvas>
+<canvas id="fx" class="fx"></canvas>
+
+<div class="left">
+  <div class="brand"><img id="avatar" class="avatar" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ffc531'/%3E%3Cstop offset='.5' stop-color='%23ff5a1f'/%3E%3Cstop offset='1' stop-color='%23ff4655'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' fill='url(%23g)'/%3E%3Ctext x='50' y='64' font-family='Bahnschrift,Arial' font-weight='800' font-size='44' text-anchor='middle' fill='%23fff'%3E%E2%96%B6%3C/text%3E%3C/svg%3E"><div><div class="nm" id="name">Live</div>
+    <div class="tag"><span class="live-dot"></span> LIVE · <span id="tagline"></span></div></div></div>
+  <h1 id="h1" data-t="STARTING SOON">STARTING SOON</h1>
+  <div class="subtitle" id="subtitle">Match shuru hone wala hai - tab tak highlights dekho 🔥</div>
+  <div class="row2"><div class="count glow" id="countBox">Starting in <b id="count">05:00</b></div>
+  <div class="cards" id="cards">
+    <div class="card glow">🔔 Latest subscriber<em id="lsub">-</em></div>
+    <div class="card glow">💸 Latest Super Chat<em id="lsc">-</em></div>
+  </div></div>
+  <div class="goal" id="goalBox"><div class="row"><span>Subscriber goal</span><span><b id="subs">0</b> / <span id="goal">0</span></span></div><div class="bar"><i id="bar"></i></div></div>
+  <div class="top" id="top"></div>
+</div>
+<div id="chat" class="chat"></div>
+<div id="alert-stage" style="top:400px;left:820px;width:700px;height:260px;transform:none"></div>
+
+<div class="phone glow"><video id="v1" muted playsinline></video><video id="v2" muted playsinline style="opacity:0"></video>
+  <div class="lbl" id="clipslbl">🎬 Highlights</div></div>
+<div class="marquee"><span id="mq"></span></div>
+
+<script src="common.js"></script>
+<script>
+sizeCanvas($("#fx")); const E = $("#embers"); sizeCanvas(E);
+const P = new URLSearchParams(location.search), mode = P.get("mode") || "starting";
+const TXT = {
+  starting: ["STARTING SOON", "Stream starts in a moment - enjoy some highlights 🔥"],
+  brb: ["BE RIGHT BACK", "Short break - back in a minute! ⏳"],
+  loading: ["MATCH LOADING", "Queue / agent select - one second! 🎯"],
+  ending: ["THANKS FOR WATCHING", "GG! See you next stream - don't forget to subscribe 🙏"],
+};
+function texts() {
+  const [t1, d2] = TXT[mode] || TXT.starting;
+  if ($("#h1").textContent !== t1) { $("#h1").textContent = t1; $("#h1").dataset.t = t1; }
+  $("#subtitle").textContent = T(mode, d2);
+  $("#tagline").textContent = T("tagline", "Gaming");
+  $("#clipslbl").textContent = T("clips_label", "🎬 Highlights");
+  const mq = T("marquee", "🔔 SUBSCRIBE   •   👍 LIKE   •   💬 COMMENT   •   💸 Super Chats show on stream");
+  if ($("#mq").dataset.v !== mq) { $("#mq").dataset.v = mq; $("#mq").textContent = ("   " + mq + "   •").repeat(4); }
+}
+texts();
+if (mode !== "starting") $("#countBox").style.display = "none";
+if (mode === "ending") { $("#cards").style.display = "none"; }
+if (mode === "loading") { $("#chat").style.display = "none"; $("#alert-stage").style.display = "none"; }
+
+// countdown
+// ?at=14:00 counts down to that local time today; ?min=5 counts down from page load
+let target;
+if (P.get("at")) { const [h, m] = P.get("at").split(":").map(Number); target = new Date(); target.setHours(h, m || 0, 0, 0); }
+else target = new Date(Date.now() + Number(P.get("min") || 5) * 60000);
+const two = (n) => String(n).padStart(2, "0");
+function tickCount() {
+  const left = Math.max(0, Math.round((target - Date.now()) / 1000));
+  const h = left / 3600 | 0, m = (left % 3600) / 60 | 0, s = left % 60;
+  $("#count").textContent = left ? (h ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`) : "ANY SEC!";
+}
+tickCount(); setInterval(tickCount, 1000);
+
+function render() {
+  if (STATE.avatar) $("#avatar").src = STATE.avatar;
+  $("#name").textContent = STATE.channel || "Live";
+  texts();
+  roll($("#subs"), STATE.subs); $("#goal").textContent = STATE.sub_goal || "-";
+  $("#bar").style.width = (STATE.sub_goal ? Math.min(100, STATE.subs / STATE.sub_goal * 100) : 0) + "%";
+  $("#goalBox").style.visibility = STATE.sub_goal ? "visible" : "hidden";
+  $("#lsub").textContent = STATE.latest_sub || T("no_sub", "could be you!");
+  $("#lsc").textContent = STATE.latest_superchat || T("no_sc", "be the first!");
+  if (mode === "ending") {
+    const rows = (STATE.top || []).map(([n, a]) => `<div class="glow"><span>🏆 ${esc(n)}</span><em>${esc(a.join(" + "))}</em></div>`);
+    $("#top").innerHTML = rows.length ? `<div style="font-size:26px;color:var(--muted);padding:0;animation:none">Today's supporters ❤️</div>` + rows.join("") : "";
+  }
+}
+onEvent((ev) => { if (ev.type === "state") render(); if (ev.type === "chat") addChat($("#chat"), ev, 4, 45000); });
+
+// highlight clips loop with crossfade
+let clips = [], ci = 0, cur = $("#v1"), nxt = $("#v2");
+fetch("/clips").then((r) => r.json()).then((c) => { clips = c.sort(() => Math.random() - .5); if (clips.length) play(); else document.querySelector(".phone").style.display = "none"; });
+function play() {
+  const v = nxt;
+  v.onended = null; v.onerror = () => setTimeout(play, 500);
+  v.onloadeddata = () => {
+    v.onloadeddata = null; v.play(); v.style.opacity = 1; cur.style.opacity = 0;
+    const old = cur; setTimeout(() => old.pause(), 900);
+    cur = v; nxt = old; cur.onended = play;
+  };
+  v.src = "/clip/" + clips[ci++ % clips.length]; v.load();
+}
+
+// floating embers
+const ctx = E.getContext("2d");
+const em = Array.from({ length: 110 }, () => ({ x: Math.random() * 1920, y: Math.random() * 1080, r: 1 + Math.random() * 3.2, v: .4 + Math.random() * 1.6, w: Math.random() * 6, a: .3 + Math.random() * .7 }));
+let EC = ["#ff5a1f", "#ffc531"];
+setInterval(() => { const cs = getComputedStyle(document.documentElement);
+  EC = [cs.getPropertyValue("--fire").trim() || EC[0], cs.getPropertyValue("--gold").trim() || EC[1]]; }, 2000);
+(function loop(t) {
+  ctx.clearRect(0, 0, 1920, 1080);
+  for (const p of em) {
+    p.y -= p.v; p.x += Math.sin(t / 900 + p.w) * .6;
+    if (p.y < -10) { p.y = 1090; p.x = Math.random() * 1920; }
+    ctx.globalAlpha = p.a * (0.6 + 0.4 * Math.sin(t / 300 + p.w));
+    ctx.fillStyle = p.r > 2.6 ? EC[1] : EC[0];
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill();
+  }
+  requestAnimationFrame(loop);
+})(0);
+</script>
+</body></html>

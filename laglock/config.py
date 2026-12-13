@@ -43,6 +43,8 @@ DEFAULTS = {
     "close_to_tray": True,
     # the "still running in the tray" tip was shown
     "tray_tip_shown": False,
+    # Stream tab: streaming apps allowed in gaming modes, OBS, YouTube alerts (see stream.DEFAULTS)
+    "stream": {},
 }
 
 

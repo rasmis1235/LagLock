@@ -350,3 +350,71 @@ class TunnelTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StreamTest(TempDirTest):
+    def test_settings_merge_keeps_defaults(self):
+        from laglock import stream
+        s = stream.settings({"theme": "ice", "texts": {"tagline": "Valorant", "bogus": 3}, "unknown": 1})
+        self.assertEqual(s["theme"], "ice")
+        self.assertEqual(s["texts"]["tagline"], "Valorant")
+        self.assertIn("msg_sub", s["texts"])
+        self.assertNotIn("unknown", s)
+        self.assertEqual(stream.settings(None)["port"], stream.DEFAULTS["port"])
+
+    def test_money_tier(self):
+        from laglock.stream import money_tier
+        self.assertEqual(money_tier(10_000_000), 1)
+        self.assertEqual(money_tier(100_000_000), 3)
+        self.assertEqual(money_tier(5_000_000_000), 5)
+
+    def test_streaming_apps_include_laglock_itself(self):
+        import sys
+        from laglock import stream
+        paths = stream.streaming_app_paths(running=[r"D:\Tools\OBS\bin\64bit\obs64.exe", r"C:\x\notepad.exe"])
+        norm = [os.path.normcase(p) for p in paths]
+        self.assertIn(os.path.normcase(os.path.normpath(sys.executable)), norm)
+        self.assertIn(os.path.normcase(r"D:\Tools\OBS\bin\64bit\obs64.exe"), norm)
+        self.assertNotIn(os.path.normcase(r"C:\x\notepad.exe"), norm)
+
+    def test_clip_files(self):
+        from laglock.stream import clip_files
+        self.touch("clips", "a.mp4")
+        self.touch("clips", "sub", "b.webm")
+        self.touch("clips", "c.txt")
+        self.assertEqual(len(clip_files(os.path.join(self.tmp, "clips"))), 2)
+        self.assertEqual(clip_files(""), [])
+
+    def test_youtube_rejects_non_oauth_file(self):
+        from laglock.stream import YouTube
+        bad = os.path.join(self.tmp, "x.json")
+        with open(bad, "w") as f:
+            f.write('{"type": "service_account"}')
+        with self.assertRaises(RuntimeError):
+            YouTube(bad)._client()
+        self.assertFalse(YouTube(bad, os.path.join(self.tmp, "tok.json")).signed_in())
+
+    def test_overlay_server(self):
+        import json
+        import socket
+        import urllib.request
+        from laglock import stream
+        with socket.socket() as sk:
+            sk.bind(("127.0.0.1", 0))
+            port = sk.getsockname()[1]
+        conf = stream.settings({"port": port, "texts": {"tagline": "Test"}})
+        kit = stream.StreamKit(lambda: conf, log=lambda *_: None)
+        kit.start_server()
+        try:
+            base = f"http://127.0.0.1:{port}/"
+            state = json.load(urllib.request.urlopen(base + "state", timeout=5))
+            self.assertEqual(state["texts"]["tagline"], "Test")
+            urllib.request.urlopen(base + "test?type=superchat", timeout=5).read()
+            self.assertTrue(kit.snapshot()["latest_superchat"])
+            self.assertEqual(json.load(urllib.request.urlopen(base + "clips", timeout=5)), [])
+            page = urllib.request.urlopen(base + "game.html", timeout=5).read()
+            self.assertIn(b"alert-stage", page)
+            with self.assertRaises(Exception):
+                urllib.request.urlopen(base + "..%2f..%2fconfig.py", timeout=5)
+        finally:
+            kit.stop_server()
