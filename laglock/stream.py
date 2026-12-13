@@ -401,7 +401,7 @@ class OBS:
 
         def browser(su, name, query=""):
             sets = {"url": url + query, "width": 1080, "height": 1920, "fps": 30, "fps_custom": True,
-                    "shutdown": False, "css": "body { background-color: rgba(0,0,0,0); margin: 0; overflow: hidden; }"}
+                    "shutdown": True, "css": "body { background-color: rgba(0,0,0,0); margin: 0; overflow: hidden; }"}
             if name in items(su):
                 self.send("SetInputSettings", {"inputName": name, "inputSettings": sets, "overlay": True})
                 return
@@ -456,9 +456,9 @@ class OBS:
         scenes = {s["sceneName"] for s in cl.get_scene_list().scenes}
         inputs = {i["inputName"] for i in cl.get_input_list().inputs}
 
-        def browser(path, fps_=60):
+        def browser(path, fps_=30):
             return {"url": url + path, "width": 1920, "height": 1080, "fps": fps_, "fps_custom": True,
-                    "reroute_audio": True, "shutdown": False,
+                    "reroute_audio": True, "shutdown": True,
                     "css": "body { background-color: rgba(0,0,0,0); margin: 0; overflow: hidden; }"}
 
         def add(scene, name, kind, sets, bottom=False):
