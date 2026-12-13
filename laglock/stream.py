@@ -450,9 +450,7 @@ class OBS:
         cl.set_video_settings(numerator=int(fps), denominator=1, base_width=1920, base_height=1080,
                               out_width=1920, out_height=1080)
         enc = "nvenc" if _has_nvidia() else "x264"
-        for cat, key, val in (("Output", "Mode", "Simple"), ("SimpleOutput", "StreamEncoder", enc),
-                              ("SimpleOutput", "VBitrate", str(int(bitrate))), ("SimpleOutput", "ABitrate", "160")):
-            cl.set_profile_parameter(cat, key, val)
+        set_encoder(cl, enc, bitrate)
         scenes = {s["sceneName"] for s in cl.get_scene_list().scenes}
         inputs = {i["inputName"] for i in cl.get_input_list().inputs}
 
@@ -507,6 +505,39 @@ class OBS:
         except Exception as e:  # noqa: BLE001
             extra = f" Vertical scenes failed: {str(e)[:80]}"
         return f"Scene collection '{COLLECTION}' ready: 1080p {fps} fps, {enc.upper()} {bitrate} kbps.{extra}"
+
+
+def set_encoder(cl, enc, bitrate):
+    """Advanced output with a 2-second keyframe interval: YouTube flags longer GOPs
+    ('gopSizeLong'), and the Aitum Vertical canvas reads the same streamEncoder.json."""
+    prof = cl.get_profile_list().current_profile_name
+    folder = os.path.join(os.environ.get("APPDATA", ""), "obs-studio", "basic", "profiles", prof)
+    if enc == "nvenc":
+        enc_id = "obs_nvenc_h264_tex"
+        sets = {"rate_control": "CBR", "bitrate": int(bitrate), "keyint_sec": 2, "preset2": "p4", "tune": "hq",
+                "multipass": "qres", "profile": "high", "bf": 2}
+    else:
+        enc_id = "obs_x264"
+        sets = {"rate_control": "CBR", "bitrate": int(bitrate), "keyint_sec": 2, "preset": "veryfast",
+                "profile": "high"}
+    if os.path.isdir(folder):
+        with open(os.path.join(folder, "streamEncoder.json"), "w", encoding="utf-8") as f:
+            json.dump(sets, f)
+    for cat, key, val in (("Output", "Mode", "Advanced"), ("AdvOut", "Encoder", enc_id),
+                          ("AdvOut", "TrackIndex", "1"), ("AdvOut", "RecEncoder", "none"),
+                          ("AdvOut", "ApplyServiceSettings", "true"), ("AdvOut", "Rescale", "false"),
+                          ("SimpleOutput", "ABitrate", "160")):
+        cl.set_profile_parameter(cat, key, val)
+    try:  # OBS rebuilds its outputs (and reads streamEncoder.json) when a profile loads
+        svc = cl.get_stream_service_settings()
+        cl.create_profile("LagLock Reload")
+        time.sleep(1.5)
+        cl.set_current_profile(prof)
+        time.sleep(1.5)
+        cl.remove_profile("LagLock Reload")
+        cl.set_stream_service_settings(svc.stream_service_type, svc.stream_service_settings)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _has_nvidia():
