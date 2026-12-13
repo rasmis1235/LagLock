@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.2 - 2026-12-13
+
+- **Build stream scenes** uses GPU encoding again on NVIDIA PCs with current Windows 11: the NVIDIA check used
+  `wmic`, which Windows removed, so it fell back to x264 (CPU) and made games lag
+- Streams now send a keyframe every 2 seconds (Advanced output, NVENC preset p4). YouTube had marked
+  streams "bad" for a too-long keyframe interval; the vertical stream uses the same setting
+- Lighter on the CPU: overlays render at 30 fps and pause while their scene is hidden
+
 ## 1.8.1 - 2026-12-13
 
 - Fix: after an update or the switch to administrator, the restarted LagLock.exe could fail with
