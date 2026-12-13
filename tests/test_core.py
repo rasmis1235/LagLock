@@ -459,3 +459,39 @@ class VerticalTest(TempDirTest):
             self.assertIn(b"1080px", page)
         finally:
             kit.stop_server()
+
+
+class MainBroadcastTest(unittest.TestCase):
+    def _yt(self, streams, broadcasts):
+        from laglock import stream
+        yt = stream.YouTube("unused")
+        calls = []
+
+        def api(method, resource, params, body=None, units=1):
+            calls.append((method, resource))
+            if resource == "liveStreams":
+                return {"items": streams}
+            if resource == "liveBroadcasts" and method == "GET":
+                return {"items": broadcasts if params.get("broadcastStatus") == "upcoming" else []}
+            if resource == "liveBroadcasts" and method == "POST":
+                return {"id": "NEW"}
+            return {}
+        yt.api = api
+        return yt, calls
+
+    def test_no_key_or_foreign_key(self):
+        yt, calls = self._yt([{"id": "S1", "cdn": {"ingestionInfo": {"streamName": "abc"}}}], [])
+        self.assertIsNone(yt.main_broadcast("", "t"))
+        self.assertIsNone(yt.main_broadcast("twitch-key", "t"))
+        self.assertNotIn(("POST", "liveBroadcasts"), calls)
+
+    def test_reuses_waiting_broadcast(self):
+        yt, calls = self._yt([{"id": "S1", "cdn": {"ingestionInfo": {"streamName": "abc"}}}],
+                             [{"id": "B1", "contentDetails": {"boundStreamId": "S1"}}])
+        self.assertEqual(yt.main_broadcast("abc", "t"), "B1")
+        self.assertNotIn(("POST", "liveBroadcasts"), calls)
+
+    def test_creates_and_binds(self):
+        yt, calls = self._yt([{"id": "S1", "cdn": {"ingestionInfo": {"streamName": "abc"}}}], [])
+        self.assertEqual(yt.main_broadcast("abc", "t"), "NEW")
+        self.assertIn(("POST", "liveBroadcasts/bind"), calls)

@@ -68,6 +68,7 @@ DEFAULTS = {
     "bitrate": 6000,
     "vertical": False,       # also stream a vertical 1080x1920 copy (YouTube Shorts feed), needs Aitum Vertical
     "vertical_privacy": "public",
+    "live_privacy": "public",
     "texts": {
         "tagline": "Gaming",
         "starting": "Stream starts in a moment - enjoy some highlights 🔥",
@@ -82,6 +83,7 @@ DEFAULTS = {
         "msg_likes": "{likes} likes! 👍 Thank you all, keep it coming!",
         "msg_promo": "Enjoying the stream? 👍 Like and subscribe - it really helps!",
         "vertical_title": "🔴 LIVE #shorts",
+        "live_title": "🔴 LIVE",
     },
 }
 
@@ -367,6 +369,13 @@ class OBS:
                     self.vertical("switch_scene", {"scene": vreal})
             except Exception:  # noqa: BLE001
                 pass
+
+    def stream_key(self):
+        """The stream key in OBS's Stream settings ('' if none). Never log or show it."""
+        try:
+            return self.call("get_stream_service_settings").stream_service_settings.get("key") or ""
+        except Exception:  # noqa: BLE001
+            return ""
 
     def start_stream(self, vertical=False):
         if not self.call("get_stream_status").output_active:
@@ -716,9 +725,22 @@ class YouTube:
         ing = st["cdn"]["ingestionInfo"]
         return st["id"], ing["ingestionAddress"], ing["streamName"]
 
+    def main_broadcast(self, key, title, privacy="public"):
+        """A live broadcast for the main stream: the YouTube stream whose key is the one in OBS.
+        Returns None when OBS's key is not one of this channel's YouTube keys (another platform)."""
+        if not key:
+            return None
+        items = self.api("GET", "liveStreams", {"part": "id,cdn", "mine": "true", "maxResults": 50})["items"]
+        sid = next((x["id"] for x in items if x.get("cdn", {}).get("ingestionInfo", {}).get("streamName") == key), None)
+        return self._broadcast_for(sid, title, privacy) if sid else None
+
     def vertical_broadcast(self, title, privacy="public"):
         """A live broadcast bound to the vertical stream key (makes one if none is waiting)."""
-        sid = self.vertical_stream()[0]
+        return self._broadcast_for(self.vertical_stream()[0], title, privacy)
+
+    def _broadcast_for(self, sid, title, privacy):
+        """An active or upcoming broadcast bound to stream sid; creates and binds one if there is none.
+        Must run before OBS starts sending: YouTube only auto-starts a broadcast that was bound first."""
         for status in ("active", "upcoming"):
             r = self.api("GET", "liveBroadcasts", {"part": "id,contentDetails", "broadcastStatus": status,
                                                    "broadcastType": "all", "maxResults": 50})

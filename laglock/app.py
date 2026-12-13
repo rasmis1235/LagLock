@@ -1674,12 +1674,17 @@ class LagLockApp:
 
         def start():
             msg = ""
+            yt = self._youtube()
+            if yt.signed_in():  # each YouTube key needs a broadcast bound before OBS starts sending
+                try:
+                    yt.main_broadcast(self.obs.stream_key(), s["texts"]["live_title"], s["live_privacy"])
+                except Exception:  # noqa: BLE001 - still stream; the user can start the live in Studio
+                    msg = " (make the main live in YouTube Studio)"
             if vertical:
-                yt = self._youtube()
-                if yt.signed_in():  # the vertical key needs a broadcast of its own on YouTube
+                if yt.signed_in():
                     yt.vertical_broadcast(s["texts"]["vertical_title"], s["vertical_privacy"])
                 self.obs.start_stream(vertical=True)
-                msg = " (+ vertical)"
+                msg = " (+ vertical)" + msg
             else:
                 self.obs.start_stream()
             return msg
