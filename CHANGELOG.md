@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.3 - 2026-12-13
+
+- **Start streaming** now also creates your main YouTube live (public, title from *Edit texts → live_title*)
+  before OBS starts sending. Before, only the vertical live was created, so without a live scheduled in
+  YouTube Studio the main stream went nowhere. A live you scheduled yourself is used instead
+
 ## 1.8.2 - 2026-12-13
 
 - **Build stream scenes** uses GPU encoding again on NVIDIA PCs with current Windows 11: the NVIDIA check used
