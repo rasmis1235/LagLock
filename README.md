@@ -112,6 +112,16 @@ You need [OBS Studio](https://obsproject.com/download) 28 or newer (free).
 3. In OBS, set your stream key once: **Settings → Stream → Service: YouTube → Connect account** (or paste the key from YouTube Studio → *Go live → Stream*).
 4. Use **Starting Soon / Live Game / BRB / Ending** and **Start / Stop streaming** in LagLock or in OBS. With **While streaming: game starts → Live Game, game closes → BRB** on, LagLock switches scenes for you.
 
+#### Vertical stream for YouTube Shorts (optional)
+Stream a vertical 1080 × 1920 copy at the same time, so your live also shows up in the **Shorts feed**:
+
+1. Sign in to YouTube (step 3 below) so LagLock can make the vertical stream key, then close OBS.
+2. Click **Set up vertical…**. LagLock downloads the free [Aitum Vertical](https://github.com/Aitum/obs-vertical-canvas) plugin for OBS from its official GitHub page (it checks the download against GitHub's checksum), installs it and gives it a YouTube stream key of its own.
+3. Open OBS and click **Build stream scenes**. Next to the normal scenes you get **V Starting Soon, V Live Game, V BRB and V Ending**: the middle of your game (1080 × 1080) with your channel, goal and ticker above it and chat and alerts below.
+4. Keep **Also stream vertical** ticked. **Start streaming** now also creates the vertical live on YouTube (public, title from *Edit texts → vertical_title*) and starts it; the scene buttons and automatic scene switching move both streams; **Stop streaming** stops both.
+
+Two streams need more upload speed (about 2 × your bitrate) and more GPU encoder work. Without an NVIDIA/AMD encoder, keep the vertical stream off.
+
 Using Streamlabs, XSplit or another tool? Click **Copy overlay links** and add each link as a **Browser Source** (1920 × 1080).
 
 #### 3. YouTube alerts and chat bot (free)

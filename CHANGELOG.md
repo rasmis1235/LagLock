@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.0 - 2026-12-13
+
+- **Vertical stream for YouTube Shorts**: stream a 1080x1920 copy at the same time as your normal stream
+  - **Set up vertical…** installs the free Aitum Vertical plugin for OBS (official GitHub release, checksum checked) and gives it its own YouTube stream key
+  - **Build stream scenes** also builds V Starting Soon / V Live Game / V BRB / V Ending with a new vertical overlay (game cropped to the middle, channel and goal above, chat and alerts below)
+  - **Start / Stop streaming** and the scene buttons (and automatic scene switching) drive both streams; Start streaming creates the vertical YouTube live by itself
+- Scene buttons also work with scene collections made by other setups (for example "2 Live Game")
+- The alert bot follows your main (horizontal) live when both are running
+
 ## 1.7.0 - 2026-12-13
 
 - **Stream tab** for streaming while you game:

@@ -1,0 +1,185 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>LagLock vertical overlay</title>
+<link rel="stylesheet" href="common.css">
+<style>
+/* 1080x1920 browser source for the vertical (Shorts) canvas.
+   ?mode=game (default): transparent middle for the game crop at y 420-1500.
+   ?mode=starting&at=14:00 | brb | loading | ending: full screen. */
+html, body { width: 1080px; height: 1920px; }
+#top { position: absolute; left: 30px; right: 30px; top: 40px; padding: 22px 26px; display: grid; gap: 14px;
+  animation: drop .9s cubic-bezier(.2,1.3,.4,1) both; }
+@keyframes drop { from { transform: translateY(-200px); opacity: 0; } }
+.head { display: flex; align-items: center; gap: 18px; }
+.head .avatar { width: 86px; height: 86px; }
+.title { font-size: 44px; font-weight: 800; line-height: 1; }
+.sub { font-size: 26px; color: var(--muted); margin-top: 8px; display: flex; gap: 10px; align-items: center; }
+.sub .live { color: var(--red); font-weight: 800; letter-spacing: 2px; }
+.ticker { height: 44px; position: relative; overflow: hidden; font-size: 30px; }
+.ticker div { position: absolute; inset: 0; display: flex; align-items: center; gap: 10px; white-space: nowrap; animation: tick .6s cubic-bezier(.2,1.2,.4,1) both; }
+.ticker div.out { animation: tickOut .4s ease-in forwards; }
+.ticker em { font-style: normal; color: var(--gold); font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
+@keyframes tick { from { transform: translateY(100%); opacity: 0; } }
+@keyframes tickOut { to { transform: translateY(-100%); opacity: 0; } }
+.goal-row { display: flex; justify-content: space-between; font-size: 24px; color: var(--muted); margin-bottom: 8px; }
+.goal-row b { color: var(--text); }
+#frame { position: absolute; left: 0; right: 0; top: 420px; height: 1080px; pointer-events: none;
+  border-top: 4px solid var(--fire); border-bottom: 4px solid var(--fire); box-shadow: 0 0 30px color-mix(in srgb, var(--fire) 50%, transparent); }
+#chat { position: absolute; left: 30px; right: 30px; bottom: 40px; height: 360px; }
+#chat .msg { font-size: 30px; }
+#alert-stage { top: 470px; width: 1000px; height: 300px; }
+#nudge { position: absolute; left: 50%; top: 1340px; transform: translateX(-50%) scale(.3); display: flex; align-items: center; gap: 14px;
+  padding: 16px 34px; border-radius: 50px; background: #cc0000; font-size: 40px; font-weight: 800; opacity: 0; }
+#nudge.show { animation: nudge 5.5s cubic-bezier(.2,1.5,.4,1) forwards; }
+#nudge.done { background: #3a3f4a; }
+@keyframes nudge { 0% { opacity: 0; transform: translateX(-50%) scale(.3); } 10%, 85% { opacity: 1; transform: translateX(-50%) scale(1); } 100% { opacity: 0; transform: translateX(-50%) scale(.6); } }
+
+/* full-screen modes */
+body.full { background: radial-gradient(900px 900px at 20% 15%, color-mix(in srgb, var(--fire) 30%, transparent), transparent 60%),
+  radial-gradient(800px 800px at 90% 90%, color-mix(in srgb, var(--red) 28%, transparent), transparent 60%), #07090d; }
+#embers { position: absolute; inset: 0; }
+#hero { position: absolute; left: 40px; right: 40px; top: 350px; text-align: center; display: none; }
+body.full #hero { display: block; }
+body.full #frame { display: none; }
+h1 { font-size: 118px; line-height: .95; font-weight: 900; letter-spacing: 2px;
+  background: linear-gradient(90deg, var(--gold), var(--fire), var(--red), var(--gold)); background-size: 300% 100%;
+  -webkit-background-clip: text; color: transparent; animation: textflow 5s linear infinite; }
+@keyframes textflow { to { background-position: -300% 0; } }
+#subtitle { font-size: 36px; margin-top: 22px; color: #ffe9d6; }
+#countBox { margin: 30px auto 0; display: inline-flex; align-items: baseline; gap: 18px; padding: 18px 40px; font-size: 32px; color: var(--muted); }
+#count { font-size: 92px; font-weight: 900; color: var(--text); font-variant-numeric: tabular-nums; }
+#phone { position: relative; margin: 40px auto 0; width: 470px; height: 836px; border-radius: 40px; overflow: hidden; display: none; }
+#phone.on { display: block; }
+#phone video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .8s; }
+body.full #chat { height: 300px; }
+</style></head>
+<body>
+<canvas id="embers" style="display:none"></canvas>
+<canvas id="fx" class="fx"></canvas>
+<div id="frame"></div>
+<div id="top" class="glow">
+  <div class="head">
+    <img id="avatar" class="avatar" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%23ff5a1f'/%3E%3Ctext x='50' y='64' font-family='Arial' font-weight='800' font-size='44' text-anchor='middle' fill='%23fff'%3E%E2%96%B6%3C/text%3E%3C/svg%3E">
+    <div><div class="title" id="name">Live</div>
+      <div class="sub"><span class="live-dot"></span><span class="live">LIVE</span> <span id="tagline">Gaming</span> · 👁 <span id="viewers">0</span></div></div>
+  </div>
+  <div class="ticker" id="ticker"></div>
+  <div>
+    <div class="goal-row"><span>Subscriber goal</span><span><b id="subs">0</b> / <span id="goal">-</span></span></div>
+    <div class="bar"><i id="bar"></i></div>
+  </div>
+</div>
+<div id="hero">
+  <h1 id="h1"></h1>
+  <div id="subtitle"></div>
+  <div id="countBox" class="glow">Starts in <span id="count">--:--</span></div>
+  <div id="phone" class="glow"><video id="v1" muted playsinline></video><video id="v2" muted playsinline></video></div>
+</div>
+<div id="alert-stage"></div>
+<div id="chat" class="chat"></div>
+<div id="nudge"><span>🔔</span><span id="nudge-text">SUBSCRIBE</span></div>
+<script src="common.js"></script>
+<script>
+const P = new URLSearchParams(location.search), mode = P.get("mode") || "game";
+const fx = $("#fx"); fx.width = 1080; fx.height = 1920;
+const TXT = {
+  starting: ["STARTING<br>SOON", "Stream starts in a moment - enjoy some highlights 🔥"],
+  brb: ["BE RIGHT<br>BACK", "Short break - back in a minute! ⏳"],
+  loading: ["MATCH<br>LOADING", "Queue / agent select - one second! 🎯"],
+  ending: ["THANKS FOR<br>WATCHING", "GG! See you next stream - don't forget to subscribe 🙏"],
+};
+if (mode !== "game") {
+  document.body.classList.add("full");
+  const [t1, t2] = TXT[mode] || TXT.starting;
+  $("#h1").innerHTML = t1; $("#subtitle").textContent = t2;
+  onEvent((ev) => { if (ev.type === "state") $("#subtitle").textContent = T(mode, t2); });
+  $("#top").style.top = "40px";
+  if (mode !== "starting") $("#countBox").style.display = "none";
+  if (mode === "loading") { $("#alert-stage").style.display = "none"; }
+  $("#embers").style.display = "block";
+}
+
+// countdown: ?at=14:00 or ?min=5
+let target;
+if (P.get("at")) { const [h, m] = P.get("at").split(":").map(Number); target = new Date(); target.setHours(h, m || 0, 0, 0); }
+else target = new Date(Date.now() + Number(P.get("min") || 5) * 60000);
+const two = (n) => String(n).padStart(2, "0");
+function tickCount() {
+  const left = Math.max(0, Math.round((target - Date.now()) / 1000));
+  const h = left / 3600 | 0, m = (left % 3600) / 60 | 0, s = left % 60;
+  $("#count").textContent = left ? (h ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`) : "ANY SEC!";
+}
+tickCount(); setInterval(tickCount, 1000);
+
+function render() {
+  if (STATE.avatar) $("#avatar").src = STATE.avatar;
+  $("#name").textContent = STATE.channel || "Live";
+  $("#tagline").textContent = T("tagline", "Gaming");
+  $("#bar").parentElement.parentElement.style.display = STATE.sub_goal ? "" : "none";
+  roll($("#subs"), STATE.subs); $("#goal").textContent = STATE.sub_goal || "-";
+  roll($("#viewers"), STATE.viewers);
+  $("#bar").style.width = (STATE.sub_goal ? Math.min(100, STATE.subs / STATE.sub_goal * 100) : 0) + "%";
+}
+onEvent((ev) => {
+  if (ev.type === "state") render();
+  if (ev.type === "chat") addChat($("#chat"), ev, mode === "game" ? 5 : 4, 50000);
+});
+
+let ti = 0;
+function rotate() {
+  const items = [
+    `🔔 <span>Latest sub</span> <em>${esc(STATE.latest_sub || T("no_sub", "could be you!"))}</em>`,
+    `👍 <span>Likes</span> <em>${(STATE.likes || 0).toLocaleString()}</em>`,
+    `🎯 <em>${esc(T("ticker", "Subscribe for more"))}</em>`,
+  ];
+  if (STATE.latest_superchat) items.splice(1, 0, `💸 <span>Super Chat</span> <em>${esc(STATE.latest_superchat)}</em>`);
+  const box = $("#ticker"), old = box.firstElementChild;
+  const d = document.createElement("div"); d.innerHTML = items[ti++ % items.length];
+  if (old) { old.classList.add("out"); setTimeout(() => old.remove(), 420); }
+  box.appendChild(d);
+}
+rotate(); setInterval(rotate, 5000);
+
+function nudge() {
+  if (mode !== "game") return;
+  const n = $("#nudge"); n.classList.remove("show", "done"); void n.offsetWidth; n.classList.add("show");
+  $("#nudge-text").textContent = "SUBSCRIBE";
+  setTimeout(() => { n.classList.add("done"); $("#nudge-text").textContent = "SUBSCRIBED ✓"; }, 2300);
+}
+setTimeout(nudge, 25000); setInterval(nudge, 240000);
+
+// highlight clips (full-screen modes)
+let clips = [], ci = 0, cur = $("#v1"), nxt = $("#v2");
+if (mode !== "game" && mode !== "loading")
+  fetch("/clips").then((r) => r.json()).then((c) => { clips = c.sort(() => Math.random() - .5); if (clips.length) { $("#phone").classList.add("on"); play(); } });
+function play() {
+  const v = nxt;
+  v.onended = null; v.onerror = () => setTimeout(play, 500);
+  v.onloadeddata = () => {
+    v.onloadeddata = null; v.play(); v.style.opacity = 1; cur.style.opacity = 0;
+    const old = cur; setTimeout(() => old.pause(), 900);
+    cur = v; nxt = old; cur.onended = play;
+  };
+  v.src = "/clip/" + clips[ci++ % clips.length]; v.load();
+}
+
+// embers
+if (mode !== "game") {
+  const E = $("#embers"); E.width = 1080; E.height = 1920; const ctx = E.getContext("2d");
+  let EC = ["#ff5a1f", "#ffc531"];
+  setInterval(() => { const cs = getComputedStyle(document.documentElement);
+    EC = [cs.getPropertyValue("--fire").trim() || EC[0], cs.getPropertyValue("--gold").trim() || EC[1]]; }, 2000);
+  const em = Array.from({ length: 90 }, () => ({ x: Math.random() * 1080, y: Math.random() * 1920, r: 1 + Math.random() * 3.2, v: .4 + Math.random() * 1.6, w: Math.random() * 6, a: .3 + Math.random() * .7 }));
+  (function loop(t) {
+    ctx.clearRect(0, 0, 1080, 1920);
+    for (const p of em) {
+      p.y -= p.v; p.x += Math.sin(t / 900 + p.w) * .6;
+      if (p.y < -10) { p.y = 1930; p.x = Math.random() * 1080; }
+      ctx.globalAlpha = p.a * (0.6 + 0.4 * Math.sin(t / 300 + p.w));
+      ctx.fillStyle = p.r > 2.6 ? EC[1] : EC[0];
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill();
+    }
+    requestAnimationFrame(loop);
+  })(0);
+}
+</script>
+</body></html>

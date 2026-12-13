@@ -418,3 +418,44 @@ class StreamTest(TempDirTest):
                 urllib.request.urlopen(base + "..%2f..%2fconfig.py", timeout=5)
         finally:
             kit.stop_server()
+
+
+class VerticalTest(TempDirTest):
+    def test_match_scene(self):
+        from laglock.stream import match_scene
+        names = ["1 Starting Soon", "2 Live Game", "V Live Game", "BRB"]
+        self.assertEqual(match_scene("Live Game", names), "2 Live Game")
+        self.assertEqual(match_scene("brb", names), "BRB")
+        self.assertEqual(match_scene("live game", ["V Live Game"]), "V Live Game")
+        self.assertIsNone(match_scene("Ending", names))
+        self.assertIsNone(match_scene("Game", ["Live Game"]) and None)
+
+    def test_set_vertical_key(self):
+        import json
+        from unittest import mock
+        from laglock import stream
+        path = os.path.join(self.tmp, "vc", "config.json")
+        with mock.patch.object(stream, "VERTICAL_CONFIG", path), mock.patch.object(stream, "obs_running", lambda: False), \
+                mock.patch.object(stream, "_private", lambda p: None):
+            stream.set_vertical_key("rtmp://a.rtmp.youtube.com/live2", "abcd")
+            c = json.load(open(path))["canvas"][0]
+            self.assertEqual(c["stream_outputs"][0]["stream_key"], "abcd")
+            self.assertFalse(c["backtrack"])
+        with mock.patch.object(stream, "obs_running", lambda: True):
+            with self.assertRaises(RuntimeError):
+                stream.set_vertical_key("x", "y")
+
+    def test_vertical_overlay_served(self):
+        import socket
+        import urllib.request
+        from laglock import stream
+        with socket.socket() as sk:
+            sk.bind(("127.0.0.1", 0))
+            port = sk.getsockname()[1]
+        kit = stream.StreamKit(lambda: stream.settings({"port": port}), log=lambda *_: None)
+        kit.start_server()
+        try:
+            page = urllib.request.urlopen(f"http://127.0.0.1:{port}/vertical.html", timeout=5).read()
+            self.assertIn(b"1080px", page)
+        finally:
+            kit.stop_server()

@@ -1451,10 +1451,18 @@ class LagLockApp:
                         text="While streaming: game starts → Live Game, game closes → BRB",
                         command=lambda: self._set_stream("auto_scenes", bool(self.auto_scene_var.get()))).pack(
             anchor="w", pady=(8, 0))
+        row = ttk.Frame(left)
+        row.pack(fill="x", pady=(6, 0))
+        self.vertical_var = tk.BooleanVar(value=s["vertical"])
+        ttk.Checkbutton(row, variable=self.vertical_var, text="Also stream vertical (YouTube Shorts feed)",
+                        command=lambda: self._set_stream("vertical", bool(self.vertical_var.get()))).pack(side="left")
+        ttk.Button(row, text="Set up vertical…", command=self.obs_vertical_setup).pack(side="right")
+        self.lbl_vertical = ttk.Label(left, style="Muted.TLabel", wraplength=440, justify="left", text="")
+        self.lbl_vertical.pack(anchor="w", pady=(2, 0))
         ttk.Label(left, style="Muted.TLabel", wraplength=440, justify="left",
-                  text="Build stream scenes makes the scene collection 'LagLock Stream': Starting Soon (countdown + "
-                       "highlight clips), Live Game (game capture + overlay), BRB and Ending. Set your stream key "
-                       "in OBS under Settings → Stream (or Connect account).").pack(anchor="w", pady=(6, 0))
+                  text="Build stream scenes makes the scene collection 'LagLock Stream' (and the vertical scenes). "
+                       "Set your stream key in OBS under Settings → Stream (or Connect account).").pack(
+            anchor="w", pady=(6, 0))
 
         # 3. alerts + chat bot
         ttk.Label(right, text="YouTube alerts and chat bot", style="Title.TLabel").pack(anchor="w")
@@ -1564,7 +1572,14 @@ class LagLockApp:
                 self.lbl_obs.configure(text=f"{live}{warn} · scene: {st['scene']} · dropped frames {st['dropped_pct']}%",
                                        foreground=BAD if st["streaming"] else OK)
                 for name, b in self.scene_buttons.items():
-                    b.configure(style="Accent.TButton" if name == st["scene"] else "TButton")
+                    b.configure(style="Accent.TButton" if stream.match_scene(name, [st["scene"]]) else "TButton")
+                v = st.get("vertical")
+                if v is None:
+                    vtext = "Vertical: needs the free Aitum Vertical plugin (click Set up vertical…)."
+                else:
+                    vtext = ("Vertical: ● LIVE" if v["streaming"] else "Vertical: ready, not streaming") + \
+                        (f" · scene: {v['scene']}" if v.get("scene") else "")
+                self.lbl_vertical.configure(text=vtext)
             else:
                 ws = stream.obs_ws_settings()
                 if not stream.find_obs_exe():
@@ -1654,8 +1669,65 @@ class LagLockApp:
         if on and not messagebox.askyesno(APP_NAME, "Start streaming in OBS now? Viewers see whatever OBS shows.",
                                           parent=self.root):
             return
-        self.run_bg(self.obs.start_stream if on else self.obs.stop_stream, lambda _: self._refresh_stream_state(),
+        s = self.stream_settings()
+        vertical = bool(s["vertical"])
+
+        def start():
+            msg = ""
+            if vertical:
+                yt = self._youtube()
+                if yt.signed_in():  # the vertical key needs a broadcast of its own on YouTube
+                    yt.vertical_broadcast(s["texts"]["vertical_title"], s["vertical_privacy"])
+                self.obs.start_stream(vertical=True)
+                msg = " (+ vertical)"
+            else:
+                self.obs.start_stream()
+            return msg
+
+        def done(msg):
+            self._refresh_stream_state()
+            if on:
+                self.set_status("Streaming" + (msg or "") + ".")
+        self.run_bg(start if on else self.obs.stop_stream, done,
                     "Starting stream…" if on else "Stopping stream…", exclusive=False)
+
+    def obs_vertical_setup(self):
+        """Install Aitum Vertical (if needed) and give it the YouTube vertical stream key."""
+        if not stream.vertical_plugin_installed():
+            if not messagebox.askyesno(
+                    APP_NAME, "Vertical streaming needs the free Aitum Vertical plugin for OBS.\n\nDownload it now "
+                              "from its official GitHub page (github.com/Aitum/obs-vertical-canvas)? LagLock checks "
+                              "the download's checksum before installing.", parent=self.root):
+                return
+        yt = self._youtube()
+        if not yt.signed_in():
+            if not messagebox.askyesno(
+                    APP_NAME, "You are not signed in to YouTube, so LagLock cannot make the vertical stream key. "
+                              "Continue and enter the key yourself in OBS's Vertical dock (gear icon → Stream)?",
+                    parent=self.root):
+                return
+        if stream.obs_running():
+            messagebox.showinfo(APP_NAME, "Close OBS first (stop streaming, then File → Exit), then click "
+                                          "Set up vertical… again.", parent=self.root)
+            return
+
+        def work():
+            notes = []
+            if not stream.vertical_plugin_installed():
+                notes.append("Aitum Vertical " + stream.install_vertical_plugin(self._stream_log.append) + " installed.")
+            if yt.signed_in():
+                _, server, key = yt.vertical_stream()
+                stream.set_vertical_key(server, key)
+                notes.append("YouTube vertical stream key set.")
+            return " ".join(notes)
+
+        def done(msg):
+            self._set_stream("vertical", True)
+            self.vertical_var.set(True)
+            messagebox.showinfo(APP_NAME, (msg + "\n\n" if msg else "") +
+                                "Now click Open OBS, then Build stream scenes. Start streaming then also starts "
+                                "the vertical stream.", parent=self.root)
+        self.run_bg(work, done, "Setting up vertical streaming…")
 
     def _auto_scene(self, name):
         if not self.stream_settings()["auto_scenes"]:
@@ -1663,8 +1735,8 @@ class LagLockApp:
 
         def work():
             st = self.obs.status()
-            if st.get("connected") and st.get("streaming") and st.get("scene") != name and \
-                    st.get("scene") in stream.SCENES:
+            if st.get("connected") and st.get("streaming") and not stream.match_scene(name, [st.get("scene", "")]) \
+                    and any(stream.match_scene(n, [st.get("scene", "")]) for n in stream.SCENES):
                 self.obs.scene(name)
                 return name
             return None

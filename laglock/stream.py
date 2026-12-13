@@ -66,6 +66,8 @@ DEFAULTS = {
     "theme": "fire",         # fire, purple, ice, green
     "fps": 30,
     "bitrate": 6000,
+    "vertical": False,       # also stream a vertical 1080x1920 copy (YouTube Shorts feed), needs Aitum Vertical
+    "vertical_privacy": "public",
     "texts": {
         "tagline": "Gaming",
         "starting": "Stream starts in a moment - enjoy some highlights 🔥",
@@ -79,6 +81,7 @@ DEFAULTS = {
         "msg_member": "Welcome {name} to the membership! 🙌",
         "msg_likes": "{likes} likes! 👍 Thank you all, keep it coming!",
         "msg_promo": "Enjoying the stream? 👍 Like and subscribe - it really helps!",
+        "vertical_title": "🔴 LIVE #shorts",
     },
 }
 
@@ -176,6 +179,91 @@ def enable_obs_ws():
     return obs_ws_settings()
 
 
+# ------------------------------------------------------------------ vertical (Shorts) stream
+# The free Aitum Vertical plugin adds a 1080x1920 canvas with its own stream output to OBS.
+VERTICAL_REPO = "Aitum/obs-vertical-canvas"
+VERTICAL_VENDOR = "aitum-vertical-canvas"
+VERTICAL_CANVAS = "Aitum Vertical"
+VERTICAL_ASSET = "vertical-canvas-windows-programdata.zip"
+VERTICAL_PLUGINS = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "obs-studio", "plugins")
+VERTICAL_CONFIG = os.path.join(os.environ.get("APPDATA", ""), "obs-studio", "plugin_config",
+                               "vertical-canvas", "config.json")
+
+
+def vertical_plugin_installed():
+    if os.path.isfile(os.path.join(VERTICAL_PLUGINS, "vertical-canvas", "bin", "64bit", "vertical-canvas.dll")):
+        return True
+    obs = find_obs_exe()
+    if obs:
+        root = os.path.dirname(os.path.dirname(os.path.dirname(obs)))
+        return os.path.isfile(os.path.join(root, "obs-plugins", "64bit", "vertical-canvas.dll"))
+    return False
+
+
+def install_vertical_plugin(log=lambda *_: None):
+    """Download Aitum Vertical's latest official release from GitHub, check its SHA-256 against
+    the digest GitHub publishes, and unpack it into %PROGRAMDATA%\\obs-studio\\plugins.
+    OBS loads it on its next start. Returns the version."""
+    import hashlib
+    import io
+    import zipfile
+    req = urllib.request.Request(f"https://api.github.com/repos/{VERTICAL_REPO}/releases/latest",
+                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "LagLock"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        rel = json.load(r)
+    asset = next((a for a in rel.get("assets", []) if a["name"] == VERTICAL_ASSET), None)
+    if not asset:
+        raise RuntimeError("The latest Aitum Vertical release has no Windows package.")
+    digest = (asset.get("digest") or "").replace("sha256:", "")
+    log(f"Downloading Aitum Vertical {rel.get('tag_name', '')}…")
+    with urllib.request.urlopen(urllib.request.Request(asset["browser_download_url"],
+                                                       headers={"User-Agent": "LagLock"}), timeout=120) as r:
+        data = r.read()
+    if not digest or hashlib.sha256(data).hexdigest() != digest.lower():
+        raise RuntimeError("The download did not match GitHub's checksum, so it was not installed.")
+    os.makedirs(VERTICAL_PLUGINS, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for name in z.namelist():
+            dest = os.path.normpath(os.path.join(VERTICAL_PLUGINS, name))
+            if not dest.startswith(os.path.normpath(VERTICAL_PLUGINS) + os.sep):
+                raise RuntimeError("Unexpected file in the plugin package.")
+        z.extractall(VERTICAL_PLUGINS)
+    return rel.get("tag_name", "")
+
+
+def set_vertical_key(server, key):
+    """Give the vertical canvas its stream server and key. OBS must be closed (the plugin
+    rewrites its settings on exit and only reads them on start)."""
+    if obs_running():
+        raise RuntimeError("Close OBS first, then try again.")
+    try:
+        with open(VERTICAL_CONFIG, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    canvases = d.get("canvas") or [{"width": 1080, "height": 1920}]
+    c = next((x for x in canvases if x.get("height", 1920) > x.get("width", 1080)), canvases[0])
+    c["stream_outputs"] = [{"name": "YouTube vertical", "stream_server": server, "stream_key": key, "enabled": True}]
+    c["backtrack"] = False  # the plugin's replay buffer is on by default and costs memory
+    d["canvas"] = canvases
+    os.makedirs(os.path.dirname(VERTICAL_CONFIG), exist_ok=True)
+    with open(VERTICAL_CONFIG, "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=2)
+    _private(VERTICAL_CONFIG)
+
+
+def match_scene(name, names):
+    """'Live Game' also finds '2 Live Game' or 'V Live Game' (scenes made by other setups)."""
+    low = name.lower()
+    for n in names:
+        if n.lower() == low:
+            return n
+    for n in names:
+        if n.lower().endswith(" " + low):
+            return n
+    return None
+
+
 def find_obs_exe():
     for d in (os.path.join(PF, "obs-studio"), os.path.join(PF86, "obs-studio")):
         exe = os.path.join(d, "bin", "64bit", "obs64.exe")
@@ -231,21 +319,124 @@ class OBS:
             st = self.call("get_stream_status")
             scene = self.call("get_current_program_scene").scene_name
             pct = 100.0 * st.output_skipped_frames / st.output_total_frames if st.output_total_frames else 0.0
-            return {"connected": True, "streaming": bool(st.output_active), "scene": scene,
-                    "dropped_pct": round(pct, 1), "time": (st.output_timecode or "")[:8],
-                    "reconnecting": bool(st.output_reconnecting)}
+            out = {"connected": True, "streaming": bool(st.output_active), "scene": scene,
+                   "dropped_pct": round(pct, 1), "time": (st.output_timecode or "")[:8],
+                   "reconnecting": bool(st.output_reconnecting), "vertical": None}
+            try:
+                v = self.vertical("status")
+                if v.get("success"):
+                    out["vertical"] = {"streaming": bool(v.get("streaming")),
+                                       "scene": self.vertical("current_scene").get("scene", "")}
+            except Exception:  # noqa: BLE001  (plugin not installed)
+                pass
+            return out
         except Exception as e:  # noqa: BLE001
             self._cl = None
             return {"connected": False, "error": str(e)[:160]}
 
-    def scene(self, name):
-        self.call("set_current_program_scene", name)
+    def send(self, request, data=None):
+        return self.call("send", request, data or {}, raw=True) or {}
 
-    def start_stream(self):
-        self.call("start_stream")
+    def vertical(self, request, data=None):
+        """Call the Aitum Vertical plugin (raises if it is not installed)."""
+        r = self.send("CallVendorRequest", {"vendorName": VERTICAL_VENDOR, "requestType": request,
+                                            "requestData": data or {}})
+        return r.get("responseData") or {}
+
+    def vertical_canvas(self):
+        try:
+            for c in self.send("GetCanvasList").get("canvases", []):
+                if c["canvasName"] == VERTICAL_CANVAS:
+                    return c["canvasUuid"]
+        except Exception:  # noqa: BLE001  (OBS older than 31)
+            pass
+        return None
+
+    def scene(self, name, vertical=True):
+        """Switch to `name` (or 'N name'), and the vertical canvas to its 'V name' scene."""
+        names = [s["sceneName"] for s in self.call("get_scene_list").scenes]
+        real = match_scene(name, names)
+        if not real:
+            raise RuntimeError(f"OBS has no '{name}' scene. Click 'Build stream scenes' first.")
+        self.call("set_current_program_scene", real)
+        if vertical:
+            try:
+                vs = [x["name"] for x in self.vertical("get_scenes").get("scenes", [])]
+                vreal = match_scene(name, vs)
+                if vreal:
+                    self.vertical("switch_scene", {"scene": vreal})
+            except Exception:  # noqa: BLE001
+                pass
+
+    def start_stream(self, vertical=False):
+        if not self.call("get_stream_status").output_active:
+            self.call("start_stream")
+        if vertical:
+            self.vertical("start_streaming")
 
     def stop_stream(self):
         self.call("stop_stream")
+        try:
+            if self.vertical("status").get("streaming"):
+                self.vertical("stop_streaming")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def setup_vertical(self, port):
+        """Build 'V Starting Soon / V Live Game / V BRB / V Ending' in the vertical canvas:
+        the game cropped to the middle 1080x1080, the vertical overlay around it."""
+        canvas = self.vertical_canvas()
+        if not canvas:
+            return None
+        url = f"http://localhost:{port}/vertical.html"
+        have = {x["sceneName"]: x["sceneUuid"] for x in self.send("GetSceneList", {"canvasUuid": canvas})["scenes"]}
+
+        def scene(name):
+            if name not in have:
+                have[name] = self.send("CreateScene", {"sceneName": name, "canvasUuid": canvas})["sceneUuid"]
+            return have[name]
+
+        def items(su):
+            return [i["sourceName"] for i in self.send("GetSceneItemList", {"sceneUuid": su})["sceneItems"]]
+
+        def browser(su, name, query=""):
+            sets = {"url": url + query, "width": 1080, "height": 1920, "fps": 30, "fps_custom": True,
+                    "shutdown": False, "css": "body { background-color: rgba(0,0,0,0); margin: 0; overflow: hidden; }"}
+            if name in items(su):
+                self.send("SetInputSettings", {"inputName": name, "inputSettings": sets, "overlay": True})
+                return
+            try:
+                self.send("CreateInput", {"sceneUuid": su, "inputName": name, "inputKind": "browser_source",
+                                          "inputSettings": sets})
+            except Exception:  # noqa: BLE001  (source exists in another scene)
+                self.send("SetInputSettings", {"inputName": name, "inputSettings": sets, "overlay": True})
+                self.send("CreateSceneItem", {"sceneUuid": su, "sourceName": name})
+
+        browser(scene("V Starting Soon"), "LagLock Vertical Starting", "?mode=starting&min=5")
+        browser(scene("V BRB"), "LagLock Vertical BRB", "?mode=brb")
+        browser(scene("V Ending"), "LagLock Vertical Ending", "?mode=ending")
+        game = scene("V Live Game")
+        browser(game, "LagLock Vertical Loading", "?mode=loading")
+        inputs = self.call("get_input_list").inputs
+        cap = next((i["inputName"] for i in inputs if i["inputName"] == "LagLock Game Capture"), None) or \
+            next((i["inputName"] for i in inputs if i["inputKind"] == "game_capture"), None)
+        if cap and cap not in items(game):
+            iid = self.send("CreateSceneItem", {"sceneUuid": game, "sourceName": cap})["sceneItemId"]
+            self.send("SetSceneItemTransform", {"sceneUuid": game, "sceneItemId": iid, "sceneItemTransform": {
+                "positionX": 0, "positionY": 420, "cropLeft": 420, "cropRight": 420, "scaleX": 1.0, "scaleY": 1.0}})
+        browser(game, "LagLock Vertical Overlay")
+        for extra in ("Vertical Scene",):  # the plugin's empty first scene
+            if extra in have and len(have) > 1:
+                try:
+                    self.send("RemoveScene", {"sceneUuid": have[extra]})
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            self.vertical("switch_scene", {"scene": "V Starting Soon"})
+            self.vertical("stop_backtrack")
+        except Exception:  # noqa: BLE001
+            pass
+        return "vertical scenes ready"
 
     def setup(self, port, game_exe=None, fps=30, bitrate=6000):
         """Create (or refresh) the LagLock scene collection. Returns a short report."""
@@ -309,7 +500,13 @@ class OBS:
                 except Exception:  # noqa: BLE001
                     pass
         cl.set_current_program_scene("Starting Soon")
-        return f"Scene collection '{COLLECTION}' ready: 1080p {fps} fps, {enc.upper()} {bitrate} kbps."
+        extra = ""
+        try:
+            if self.setup_vertical(port):
+                extra = " Vertical (Shorts) scenes ready too."
+        except Exception as e:  # noqa: BLE001
+            extra = f" Vertical scenes failed: {str(e)[:80]}"
+        return f"Scene collection '{COLLECTION}' ready: 1080p {fps} fps, {enc.upper()} {bitrate} kbps.{extra}"
 
 
 def _has_nvidia():
@@ -469,6 +666,36 @@ class YouTube:
             if "quotaExceeded" in text or "rateLimitExceeded" in text:
                 raise QuotaError("YouTube API quota used up for today (resets at midnight Pacific time).")
             raise RuntimeError(f"YouTube {e.code}: {text[:300]}")
+
+    def vertical_stream(self):
+        """The reusable 'LagLock Vertical' stream key: (stream_id, rtmp_server, key)."""
+        items = self.api("GET", "liveStreams", {"part": "id,snippet,cdn", "mine": "true", "maxResults": 50})["items"]
+        st = next((x for x in items if x["snippet"]["title"] == "LagLock Vertical"), None)
+        if not st:
+            st = self.api("POST", "liveStreams", {"part": "snippet,cdn,contentDetails"}, {
+                "snippet": {"title": "LagLock Vertical"}, "contentDetails": {"isReusable": True},
+                "cdn": {"ingestionType": "rtmp", "resolution": "variable", "frameRate": "variable"}}, units=50)
+        ing = st["cdn"]["ingestionInfo"]
+        return st["id"], ing["ingestionAddress"], ing["streamName"]
+
+    def vertical_broadcast(self, title, privacy="public"):
+        """A live broadcast bound to the vertical stream key (makes one if none is waiting)."""
+        sid = self.vertical_stream()[0]
+        for status in ("active", "upcoming"):
+            r = self.api("GET", "liveBroadcasts", {"part": "id,contentDetails", "broadcastStatus": status,
+                                                   "broadcastType": "all", "maxResults": 50})
+            for b in r.get("items", []):
+                if b.get("contentDetails", {}).get("boundStreamId") == sid:
+                    return b["id"]
+        import datetime as _dt
+        start = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(minutes=1)).isoformat()
+        b = self.api("POST", "liveBroadcasts", {"part": "snippet,status,contentDetails"}, {
+            "snippet": {"title": title[:100], "scheduledStartTime": start},
+            "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
+            "contentDetails": {"enableAutoStart": True, "enableAutoStop": True, "enableDvr": True,
+                               "latencyPreference": "low"}}, units=50)
+        self.api("POST", "liveBroadcasts/bind", {"part": "id", "id": b["id"], "streamId": sid}, units=50)
+        return b["id"]
 
     def channel(self):
         ch = self.api("GET", "channels", {"part": "snippet,statistics", "mine": "true"})["items"][0]
@@ -765,7 +992,7 @@ class StreamKit:
                                                   "broadcastType": "all", "maxResults": 5})
             items = r.get("items", [])
             if items:
-                b = items[0]
+                b = sorted(items, key=lambda x: "#shorts" in x["snippet"]["title"].lower())[0]
                 chat_id = b["snippet"].get("liveChatId")
                 with self.lock:
                     self.state.update(live=True, video_id=b["id"])
