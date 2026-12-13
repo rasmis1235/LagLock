@@ -36,6 +36,7 @@ def relaunch_as_admin(args):
             exe = pythonw
         workdir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         params = " ".join(["-m", "laglock"] + quoted)
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"  # see updater.fresh_child_env
     rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, workdir, 1)
     return rc > 32  # ShellExecute returns > 32 on success
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.1 - 2026-12-13
+
+- Fix: after an update or the switch to administrator, the restarted LagLock.exe could fail with
+  "couldn't read file ..._tcl_data" because it reused the old copy's unpack folder, which is deleted
+  when the old copy exits
+
 ## 1.8.0 - 2026-12-13
 
 - **Vertical stream for YouTube Shorts**: stream a 1080x1920 copy at the same time as your normal stream

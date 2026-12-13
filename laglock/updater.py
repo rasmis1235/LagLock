@@ -159,8 +159,16 @@ def clean_leftovers():
 def launch(exe, args=""):
     """Start `exe` through the shell, so its admin manifest is honoured."""
     import ctypes
+    fresh_child_env()
     rc = ctypes.windll.shell32.ShellExecuteW(None, "open", exe, args, os.path.dirname(exe), 1)
     return rc > 32
+
+
+def fresh_child_env():
+    """A one-file LagLock.exe that starts itself must not reuse this process's unpack folder
+    (_MEIxxxx): it is deleted when this process exits, and the new one then fails with
+    'couldn't read file ..._tcl_data'. PyInstaller 6.9+ unpacks fresh when this is set."""
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
 
 
 # ------------------------------------------------------------------ install
