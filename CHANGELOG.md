@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.0 - 2026-12-14
+
+- **Dark UI redesign**: modern dark slate & purple theme with Windows dark title bars across the main window and all dialogs
+- **Sidebar navigation**: left navigation rail (`Ctrl+1`–`Ctrl+6`) with header status pills for gaming mode and speed limiter
+- **Card-based layouts & scrolling**: clean bordered cards across every tab, vertical scroll support on Stream and Settings, a scrollbar for **Always allowed**, and a live **Search** filter in **Gaming mode**
+- **Apps summary**: live shown / blocked / limited counts in the **Apps** header
+
 ## 1.8.3 - 2026-12-13
 
 - **Start streaming** now also creates your main YouTube live (public, title from *Edit texts → live_title*)

@@ -30,10 +30,127 @@ MODE_LABELS = {
     "focus": "Focus mode (game only)",
 }
 
+BG = "#0d1117"
+SIDEBAR_BG = "#111622"
+SURFACE = "#161b26"
+SURFACE_ALT = "#1e2638"
+SURFACE_HOVER = "#263047"
+SURFACE_PRESS = "#2f3b56"
+INPUT_BG = "#0f141e"
+BORDER = "#263044"
+TEXT = "#f3f4f6"
+MUTED = "#94a3b8"
+MUTED_DIM = "#64748b"
+
 ACCENT = "#7c3aed"
-OK = "#15803d"
-WARN = "#b45309"
-BAD = "#b91c1c"
+ACCENT_HOVER = "#8b5cf6"
+ACCENT_DARK = "#6d28d9"
+ACCENT_SOFT = "#2b1e4a"
+ACCENT_TEXT = "#a78bfa"
+OK = "#22c55e"
+WARN = "#f59e0b"
+BAD = "#ef4444"
+
+
+def apply_dark_titlebar(win):
+    """Ask Windows DWM to use a dark title bar matching the app theme."""
+    try:
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+        val = ctypes.c_int(1)
+        for attr in (20, 19):
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val))
+    except Exception:
+        pass
+
+
+def _prepare_dialog(win, title, parent=None, geometry=None, minsize=None, resizable=(True, True)):
+    win.title(title)
+    win.configure(bg=BG)
+    if parent is not None:
+        win.transient(parent)
+    if geometry:
+        win.geometry(geometry)
+    if minsize:
+        win.minsize(*minsize)
+    win.resizable(*resizable)
+    try:
+        win.iconbitmap(default=asset("laglock.ico"))
+    except tk.TclError:
+        pass
+    apply_dark_titlebar(win)
+
+
+def _make_card(parent, title=None, subtitle=None, padding=14, wraplength=540):
+    """Create a bordered dark card; returns (outer_frame, inner_frame)."""
+    outer = tk.Frame(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, bd=0)
+    inner = ttk.Frame(outer, style="Card.TFrame", padding=padding)
+    inner.pack(fill="both", expand=True)
+    if title or subtitle:
+        head = ttk.Frame(inner, style="Card.TFrame")
+        head.pack(fill="x", pady=(0, 8))
+        if title:
+            ttk.Label(head, text=title, style="CardTitle.TLabel").pack(anchor="w")
+        if subtitle:
+            ttk.Label(head, text=subtitle, style="CardMuted.TLabel", wraplength=wraplength, justify="left").pack(
+                anchor="w", pady=(2, 0))
+    return outer, inner
+
+
+def _style_text_widget(widget):
+    widget.configure(
+        bg=INPUT_BG, fg=TEXT, insertbackground=TEXT,
+        selectbackground=ACCENT, selectforeground="#ffffff",
+        relief="flat", bd=0, highlightthickness=1,
+        highlightbackground=BORDER, highlightcolor=ACCENT,
+        padx=8, pady=6,
+    )
+
+
+def _style_listbox(widget):
+    widget.configure(
+        bg=INPUT_BG, fg=TEXT,
+        selectbackground=ACCENT, selectforeground="#ffffff",
+        relief="flat", bd=0, highlightthickness=1,
+        highlightbackground=BORDER, highlightcolor=ACCENT,
+    )
+
+
+class ScrollableFrame(ttk.Frame):
+    """Vertical scroll container whose inner frame matches the viewport width."""
+
+    def __init__(self, parent, bg=BG):
+        super().__init__(parent)
+        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
+        self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.vsb.set)
+        self.inner = ttk.Frame(self.canvas)
+        self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.vsb.pack(side="right", fill="y")
+
+        self.inner.bind("<Configure>", self._on_inner_configure)
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+        for w in (self, self.canvas, self.inner):
+            w.bind("<Enter>", self._bind_wheel, add="+")
+            w.bind("<Leave>", self._unbind_wheel, add="+")
+
+    def _on_inner_configure(self, _event=None):
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _on_canvas_configure(self, event):
+        self.canvas.itemconfigure(self._win, width=event.width)
+
+    def _bind_wheel(self, _event=None):
+        self.canvas.bind_all("<MouseWheel>", self._on_wheel)
+
+    def _unbind_wheel(self, _event=None):
+        self.canvas.unbind_all("<MouseWheel>")
+
+    def _on_wheel(self, event):
+        bbox = self.canvas.bbox("all")
+        if bbox and (bbox[3] - bbox[1]) > self.canvas.winfo_height():
+            self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
 
 def is_admin():
@@ -92,22 +209,20 @@ class BulkEditDialog(tk.Toplevel):
 
     def __init__(self, parent, title, paths, plain=False, intro=None):
         super().__init__(parent)
-        self.title(title)
-        self.transient(parent)
-        self.geometry("760x420")
-        self.minsize(480, 260)
+        _prepare_dialog(self, title, parent=parent, geometry="780x440", minsize=(480, 280))
         self.result = None
         self.plain = plain  # plain text lines, not program paths
 
         body = ttk.Frame(self, padding=16)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, style="Muted.TLabel",
+        ttk.Label(body, style="Muted.TLabel", wraplength=730, justify="left",
                   text=intro or "One program path per line. Paste or type freely. Quotes are removed, "
                                 "lines starting with # are ignored, %VARIABLES% are expanded.").pack(anchor="w")
 
         box = ttk.Frame(body)
-        box.pack(fill="both", expand=True, pady=8)
+        box.pack(fill="both", expand=True, pady=10)
         self.text = tk.Text(box, wrap="none", undo=True, font=("Consolas", 10))
+        _style_text_widget(self.text)
         ys = ttk.Scrollbar(box, orient="vertical", command=self.text.yview)
         xs = ttk.Scrollbar(box, orient="horizontal", command=self.text.xview)
         self.text.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
@@ -121,7 +236,7 @@ class BulkEditDialog(tk.Toplevel):
         buttons = ttk.Frame(body)
         buttons.pack(fill="x")
         ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
-        ttk.Button(buttons, text="Save", style="Accent.TButton", command=self._ok).pack(side="right", padx=6)
+        ttk.Button(buttons, text="Save", style="Accent.TButton", command=self._ok).pack(side="right", padx=(0, 8))
         ttk.Label(buttons, text="Ctrl+S to save", style="Muted.TLabel").pack(side="left")
         self.bind("<Control-s>", lambda e: self._ok())
         self.bind("<Escape>", lambda e: self.destroy())
@@ -167,10 +282,7 @@ class RunningAppsDialog(tk.Toplevel):
 
     def __init__(self, parent, title, skip=()):
         super().__init__(parent)
-        self.title(title)
-        self.transient(parent)
-        self.geometry("820x480")
-        self.minsize(520, 300)
+        _prepare_dialog(self, title, parent=parent, geometry="840x500", minsize=(540, 320))
         self.result = None
         skip = {os.path.normcase(p) for p in skip}
         self.items = sorted(((exe, on) for exe, on in running_programs().items()
@@ -185,28 +297,31 @@ class RunningAppsDialog(tk.Toplevel):
                   text="Select one or more (Ctrl/Shift+click). ● = using the internet now.").pack(side="left")
         self.filter_var = tk.StringVar()
         self.filter_var.trace_add("write", lambda *a: self._render())
-        search = ttk.Entry(top, textvariable=self.filter_var, width=24)
+        search = ttk.Entry(top, textvariable=self.filter_var, width=26)
         search.pack(side="right")
-        ttk.Label(top, text="Search ", style="Muted.TLabel").pack(side="right")
+        ttk.Label(top, text="Search  ", style="Muted.TLabel").pack(side="right")
 
-        box = ttk.Frame(body)
-        box.pack(fill="both", expand=True, pady=8)
+        card, box = _make_card(body, padding=1)
+        card.pack(fill="both", expand=True, pady=10)
+        box.rowconfigure(0, weight=1)
+        box.columnconfigure(0, weight=1)
         self.tv = ttk.Treeview(box, columns=("name", "path"), show="headings", selectmode="extended")
         self.tv.heading("name", text="Program")
         self.tv.heading("path", text="Path")
-        self.tv.column("name", width=200, stretch=False)
+        self.tv.column("name", width=210, stretch=False)
         self.tv.column("path", width=560)
+        self.tv.tag_configure("online", foreground=OK)
         ys = ttk.Scrollbar(box, orient="vertical", command=self.tv.yview)
         self.tv.configure(yscrollcommand=ys.set)
-        self.tv.pack(side="left", fill="both", expand=True)
-        ys.pack(side="left", fill="y")
+        self.tv.grid(row=0, column=0, sticky="nsew")
+        ys.grid(row=0, column=1, sticky="ns")
         self.tv.bind("<Double-1>", lambda e: self._ok())
 
         buttons = ttk.Frame(body)
         buttons.pack(fill="x")
         ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
         ttk.Button(buttons, text="Add selected", style="Accent.TButton", command=self._ok).pack(
-            side="right", padx=6)
+            side="right", padx=(0, 8))
         self.bind("<Escape>", lambda e: self.destroy())
         self._render()
         search.focus_set()
@@ -218,7 +333,8 @@ class RunningAppsDialog(tk.Toplevel):
         for exe, online in self.items:
             if needle and needle not in exe.lower():
                 continue
-            self.tv.insert("", "end", iid=exe, values=(("● " if online else "   ") + os.path.basename(exe), exe))
+            self.tv.insert("", "end", iid=exe, tags=("online",) if online else (),
+                           values=(("● " if online else "   ") + os.path.basename(exe), exe))
         if not self.items:
             self.tv.insert("", "end", iid="-", values=("", "No running programs found (psutil missing?)"))
 
@@ -234,43 +350,43 @@ class BoostChoiceDialog(tk.Toplevel):
 
     def __init__(self, parent, choice):
         super().__init__(parent)
-        self.title("Boost mode - what to stop")
-        self.transient(parent)
-        self.geometry("860x600")
-        self.minsize(600, 420)
+        _prepare_dialog(self, "Boost mode - what to stop", parent=parent, geometry="880x620", minsize=(620, 440))
         self.result = None
         choice = boost.resolve_choice(choice)
 
         body = ttk.Frame(self, padding=16)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, style="Muted.TLabel", wraplength=800, justify="left",
+        ttk.Label(body, style="Muted.TLabel", wraplength=820, justify="left",
                   text="Click a row to switch it on or off. Nothing is disabled or uninstalled: services are only "
                        "stopped until Boost off (or a restart), and closed sync apps are reopened.").pack(anchor="w")
 
-        box = ttk.Frame(body)
-        box.pack(fill="both", expand=True, pady=8)
+        card, box = _make_card(body, padding=1)
+        card.pack(fill="both", expand=True, pady=10)
+        box.rowconfigure(0, weight=1)
+        box.columnconfigure(0, weight=1)
         self.tv = ttk.Treeview(box, columns=("on", "why"), selectmode="none")
         self.tv.heading("#0", text="What")
         self.tv.heading("on", text="Stop")
         self.tv.heading("why", text="Why it is safe")
-        self.tv.column("#0", width=300)
-        self.tv.column("on", width=50, stretch=False, anchor="center")
+        self.tv.column("#0", width=310)
+        self.tv.column("on", width=60, stretch=False, anchor="center")
         self.tv.column("why", width=440)
+        self.tv.tag_configure("group", foreground=ACCENT_TEXT, font=("Segoe UI Semibold", 10))
         ys = ttk.Scrollbar(box, orient="vertical", command=self.tv.yview)
         self.tv.configure(yscrollcommand=ys.set)
-        self.tv.pack(side="left", fill="both", expand=True)
-        ys.pack(side="left", fill="y")
+        self.tv.grid(row=0, column=0, sticky="nsew")
+        ys.grid(row=0, column=1, sticky="ns")
 
         def add(group, iid, label, why, on):
             self.tv.insert(group, "end", iid=iid, text=label, values=(self.ON if on else self.OFF, why))
 
-        self.tv.insert("", "end", iid="g:svc", text="Windows services", open=True)
+        self.tv.insert("", "end", iid="g:svc", text="Windows services", open=True, tags=("group",))
         for name, label, why, _ in boost.SERVICES:
             add("g:svc", "svc:" + name, f"{label}  ({name})", why, name in choice["services"])
-        self.tv.insert("", "end", iid="g:app", text="Background apps", open=True)
+        self.tv.insert("", "end", iid="g:app", text="Background apps", open=True, tags=("group",))
         for name, label, why, _, _ in boost.APPS:
             add("g:app", "app:" + name, f"{label}  ({name})", why, name in choice["apps"])
-        self.tv.insert("", "end", iid="g:pwr", text="Power", open=True)
+        self.tv.insert("", "end", iid="g:pwr", text="Power", open=True, tags=("group",))
         add("g:pwr", "pwr", "High / Ultimate performance power plan",
             "Previous plan comes back with Boost off", choice["power"])
         self.tv.bind("<Button-1>", self._toggle)
@@ -278,13 +394,14 @@ class BoostChoiceDialog(tk.Toplevel):
         ttk.Label(body, text="More programs to close (exe names, one per line, e.g. steamwebhelper.exe):",
                   style="Muted.TLabel").pack(anchor="w")
         self.extra = tk.Text(body, height=3, font=("Consolas", 10))
-        self.extra.pack(fill="x", pady=(2, 8))
+        _style_text_widget(self.extra)
+        self.extra.pack(fill="x", pady=(4, 10))
         self.extra.insert("1.0", "\n".join(choice["custom_apps"]))
 
         buttons = ttk.Frame(body)
         buttons.pack(fill="x")
         ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
-        ttk.Button(buttons, text="Save", style="Accent.TButton", command=self._ok).pack(side="right", padx=6)
+        ttk.Button(buttons, text="Save", style="Accent.TButton", command=self._ok).pack(side="right", padx=(0, 8))
         ttk.Button(buttons, text="Defaults", command=self._defaults).pack(side="left")
         self.bind("<Escape>", lambda e: self.destroy())
         self.grab_set()
@@ -325,33 +442,32 @@ class LimitDialog(tk.Toplevel):
 
     def __init__(self, parent, app_name, down, up):
         super().__init__(parent)
-        self.title(f"Speed limit - {app_name}")
-        self.resizable(False, False)
-        self.transient(parent)
+        _prepare_dialog(self, f"Speed limit - {app_name}", parent=parent, resizable=(False, False))
         self.result = None
         self.down = tk.IntVar(value=down)
         self.up = tk.IntVar(value=up)
 
-        body = ttk.Frame(self, padding=16)
-        body.pack(fill="both", expand=True)
-        ttk.Label(body, text=app_name, style="Title.TLabel").grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Label(body, text="0 means no limit.", style="Muted.TLabel").grid(
-            row=1, column=0, columnspan=3, sticky="w", pady=(0, 10))
+        outer = ttk.Frame(self, padding=16)
+        outer.pack(fill="both", expand=True)
+        card, body = _make_card(outer, title=app_name, subtitle="0 means no limit.", padding=16)
+        card.pack(fill="both", expand=True)
 
-        for row, (label, var) in enumerate((("Download (KB/s)", self.down), ("Upload (KB/s)", self.up)), start=2):
-            ttk.Label(body, text=label).grid(row=row, column=0, sticky="w", pady=4)
-            ttk.Spinbox(body, from_=0, to=1_000_000, increment=50, textvariable=var, width=12).grid(
-                row=row, column=1, sticky="w", padx=8)
-            box = ttk.Combobox(body, values=[p[0] for p in self.PRESETS], state="readonly", width=10)
+        grid = ttk.Frame(body, style="Card.TFrame")
+        grid.pack(fill="x")
+        for row, (label, var) in enumerate((("Download (KB/s)", self.down), ("Upload (KB/s)", self.up))):
+            ttk.Label(grid, text=label, style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=6)
+            ttk.Spinbox(grid, from_=0, to=1_000_000, increment=50, textvariable=var, width=12).grid(
+                row=row, column=1, sticky="w", padx=10)
+            box = ttk.Combobox(grid, values=[p[0] for p in self.PRESETS], state="readonly", width=11)
             box.set("Quick pick")
             box.grid(row=row, column=2)
             box.bind("<<ComboboxSelected>>",
                      lambda e, b=box, v=var: v.set(dict(self.PRESETS)[b.get()]))
 
-        buttons = ttk.Frame(body)
-        buttons.grid(row=5, column=0, columnspan=3, sticky="e", pady=(14, 0))
+        buttons = ttk.Frame(outer)
+        buttons.pack(fill="x", pady=(14, 0))
         ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
-        ttk.Button(buttons, text="Apply", style="Accent.TButton", command=self._ok).pack(side="right", padx=6)
+        ttk.Button(buttons, text="Apply", style="Accent.TButton", command=self._ok).pack(side="right", padx=(0, 8))
         self.bind("<Return>", lambda e: self._ok())
         self.bind("<Escape>", lambda e: self.destroy())
         self.grab_set()
@@ -370,17 +486,17 @@ class TextDialog(tk.Toplevel):
 
     def __init__(self, parent, title, intro, text, save_name):
         super().__init__(parent)
-        self.title(title)
-        self.transient(parent)
-        self.geometry("760x560")
+        _prepare_dialog(self, title, parent=parent, geometry="780x580", minsize=(520, 360))
         self.text_value = text
         self.save_name = save_name
-        body = ttk.Frame(self, padding=14)
+        body = ttk.Frame(self, padding=16)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text=intro, wraplength=720, justify="left").pack(anchor="w", pady=(0, 8))
+        ttk.Label(body, text=intro, wraplength=730, justify="left", style="Muted.TLabel").pack(
+            anchor="w", pady=(0, 10))
         frame = ttk.Frame(body)
         frame.pack(fill="both", expand=True)
         self.txt = tk.Text(frame, wrap="none", font=("Consolas", 9), undo=False)
+        _style_text_widget(self.txt)
         sb = ttk.Scrollbar(frame, orient="vertical", command=self.txt.yview)
         self.txt.configure(yscrollcommand=sb.set)
         self.txt.pack(side="left", fill="both", expand=True)
@@ -388,9 +504,9 @@ class TextDialog(tk.Toplevel):
         self.txt.insert("1.0", text)
         self.txt.configure(state="disabled")
         buttons = ttk.Frame(body)
-        buttons.pack(fill="x", pady=(10, 0))
+        buttons.pack(fill="x", pady=(12, 0))
         ttk.Button(buttons, text="Close", command=self.destroy).pack(side="right")
-        ttk.Button(buttons, text="Save as…", command=self._save).pack(side="right", padx=6)
+        ttk.Button(buttons, text="Save as…", command=self._save).pack(side="right", padx=8)
         ttk.Button(buttons, text="Copy", style="Accent.TButton", command=self._copy).pack(side="right")
         self.bind("<Escape>", lambda e: self.destroy())
 
@@ -427,9 +543,8 @@ class TunnelDialog(tk.Toplevel):
 
     def __init__(self, parent, name="", fields=None, ping="", editing=False):
         super().__init__(parent)
-        self.title("Edit tunnel" if editing else "Add your server")
-        self.resizable(False, False)
-        self.transient(parent)
+        _prepare_dialog(self, "Edit tunnel" if editing else "Add your server", parent=parent,
+                        geometry="940x640", minsize=(740, 480))
         self.result = None
         self.editing = editing
         fields = dict(fields or {})
@@ -439,62 +554,69 @@ class TunnelDialog(tk.Toplevel):
             fields.setdefault("private_key", tunnel.generate_private_key())
         fields["ping"] = ping
 
-        body = ttk.Frame(self, padding=16)
-        body.pack(fill="both", expand=True)
-        ttk.Label(body, text="Your WireGuard server", style="Title.TLabel").grid(
-            row=0, column=0, columnspan=3, sticky="w")
-        ttk.Label(body, style="Muted.TLabel", wraplength=600, justify="left", text=(
+        outer = ttk.Frame(self, padding=16)
+        outer.pack(fill="both", expand=True)
+        ttk.Label(outer, text="Your WireGuard server", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(outer, style="Muted.TLabel", wraplength=880, justify="left", text=(
             "Fill in your own server (a VPS or cloud VM close to the game's servers). No server yet? Fill in "
-            "the name, then use \"Server setup script…\" to set one up, and paste back the key it prints.")).grid(
-            row=1, column=0, columnspan=3, sticky="w", pady=(0, 10))
+            "the name, then use \"Server setup script…\" to set one up, and paste back the key it prints.")).pack(
+            anchor="w", pady=(2, 10))
+
+        card, card_inner = _make_card(outer, padding=0)
+        card.pack(fill="both", expand=True)
+        sf = ScrollableFrame(card_inner, bg=SURFACE)
+        sf.configure(style="Card.TFrame")
+        sf.inner.configure(style="Card.TFrame", padding=14)
+        sf.pack(fill="both", expand=True)
+        body = sf.inner
 
         self.name_var = tk.StringVar(value=name)
-        ttk.Label(body, text="Name").grid(row=2, column=0, sticky="w", pady=3)
-        e = ttk.Entry(body, textvariable=self.name_var, width=52)
-        e.grid(row=2, column=1, sticky="w", padx=8)
+        ttk.Label(body, text="Name", style="Card.TLabel").grid(row=0, column=0, sticky="w", pady=4)
+        e = ttk.Entry(body, textvariable=self.name_var, width=48)
+        e.grid(row=0, column=1, sticky="w", padx=10)
         if editing:
             e.configure(state="disabled")
-        ttk.Label(body, text="Letters, digits, - _ . (no spaces)", style="Muted.TLabel").grid(
-            row=2, column=2, sticky="w")
+        ttk.Label(body, text="Letters, digits, - _ . (no spaces)", style="CardMuted.TLabel").grid(
+            row=0, column=2, sticky="w")
 
         self.vars = {}
-        row = 3
+        row = 1
         for key, label, hint in self.FIELDS:
             var = tk.StringVar(value=fields.get(key, ""))
             self.vars[key] = var
-            ttk.Label(body, text=label).grid(row=row, column=0, sticky="w", pady=3)
-            ent = ttk.Entry(body, textvariable=var, width=52, show="•" if key in ("private_key", "psk") else "")
-            ent.grid(row=row, column=1, sticky="w", padx=8)
+            ttk.Label(body, text=label, style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=4)
+            ent = ttk.Entry(body, textvariable=var, width=48, show="•" if key in ("private_key", "psk") else "")
+            ent.grid(row=row, column=1, sticky="w", padx=10)
             if key in ("private_key", "psk"):
                 setattr(self, "ent_" + key, ent)
-            ttk.Label(body, text=hint, style="Muted.TLabel", wraplength=300, justify="left").grid(
+            ttk.Label(body, text=hint, style="CardMuted.TLabel", wraplength=310, justify="left").grid(
                 row=row, column=2, sticky="w")
             row += 1
             if key == "private_key":
-                keys = ttk.Frame(body)
-                keys.grid(row=row, column=1, columnspan=2, sticky="w", padx=8)
+                keys = ttk.Frame(body, style="Card.TFrame")
+                keys.grid(row=row, column=1, columnspan=2, sticky="w", padx=10, pady=(0, 4))
                 ttk.Button(keys, text="New key", command=self._new_key).pack(side="left")
                 self.show_var = tk.BooleanVar(value=False)
-                ttk.Checkbutton(keys, text="Show", variable=self.show_var, command=self._toggle_show).pack(
-                    side="left", padx=8)
+                ttk.Checkbutton(keys, text="Show", variable=self.show_var, style="Card.TCheckbutton",
+                                command=self._toggle_show).pack(side="left", padx=10)
                 row += 1
-                ttk.Label(body, text="Your public key").grid(row=row, column=0, sticky="w", pady=3)
+                ttk.Label(body, text="Your public key", style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=4)
                 self.pub_var = tk.StringVar()
-                ttk.Entry(body, textvariable=self.pub_var, width=52, state="readonly").grid(
-                    row=row, column=1, sticky="w", padx=8)
-                pk = ttk.Frame(body)
+                ttk.Entry(body, textvariable=self.pub_var, width=48, state="readonly").grid(
+                    row=row, column=1, sticky="w", padx=10)
+                pk = ttk.Frame(body, style="Card.TFrame")
                 pk.grid(row=row, column=2, sticky="w")
                 ttk.Button(pk, text="Copy", command=self._copy_pub).pack(side="left")
-                ttk.Label(pk, text=" goes on the server", style="Muted.TLabel").pack(side="left")
+                ttk.Label(pk, text=" goes on the server", style="CardMuted.TLabel").pack(side="left", padx=(4, 0))
                 row += 1
         self.vars["private_key"].trace_add("write", lambda *a: self._update_pub())
         self._update_pub()
 
-        buttons = ttk.Frame(body)
-        buttons.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(14, 0))
+        buttons = ttk.Frame(outer)
+        buttons.pack(fill="x", pady=(12, 0))
         ttk.Button(buttons, text="Server setup script…", command=self._script).pack(side="left")
         ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
-        ttk.Button(buttons, text="Save", style="Accent.TButton", command=self._ok).pack(side="right", padx=6)
+        ttk.Button(buttons, text="Save", style="Accent.TButton", command=self._ok).pack(side="right", padx=(0, 8))
         self.bind("<Escape>", lambda e: self.destroy())
         self.grab_set()
 
@@ -580,8 +702,14 @@ class LagLockApp:
         self.kit = stream.StreamKit(self.stream_settings, self.obs, log=self._stream_log.append)
 
         root.title(f"{APP_NAME} {__version__}")
-        root.geometry("1040x740")
-        root.minsize(860, 640)
+        root.geometry("1120x760")
+        root.minsize(900, 640)
+        root.configure(bg=BG)
+        try:
+            root.iconbitmap(default=asset("laglock.ico"))
+        except tk.TclError:
+            pass
+        apply_dark_titlebar(root)
         self._style()
         self._build()
 
@@ -600,155 +728,402 @@ class LagLockApp:
 
     def _style(self):
         s = ttk.Style(self.root)
-        if "vista" in s.theme_names():
-            s.theme_use("vista")
+        if "clam" in s.theme_names():
+            s.theme_use("clam")
         base = ("Segoe UI", 10)
         self.root.option_add("*Listbox.Font", base)
         self.root.option_add("*TCombobox*Listbox.Font", base)
-        s.configure(".", font=base)
-        s.configure("Title.TLabel", font=("Segoe UI Semibold", 13))
-        s.configure("Brand.TLabel", font=("Segoe UI", 20, "bold"), foreground=ACCENT)
-        s.configure("Muted.TLabel", foreground="#6b7280")
-        s.configure("Link.TLabel", foreground=ACCENT)
-        s.configure("Status.TLabel", font=("Segoe UI Semibold", 10))
-        s.configure("Treeview", rowheight=26, font=base)
-        s.configure("Treeview.Heading", font=("Segoe UI Semibold", 10))
-        s.configure("Accent.TButton", font=("Segoe UI Semibold", 10))
-        s.configure("Big.TButton", font=("Segoe UI Semibold", 11), padding=(12, 10))
+        self.root.option_add("*TCombobox*Listbox.background", SURFACE_ALT)
+        self.root.option_add("*TCombobox*Listbox.foreground", TEXT)
+        self.root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+
+        s.configure(".", background=BG, foreground=TEXT, fieldbackground=INPUT_BG,
+                    bordercolor=BORDER, darkcolor=BORDER, lightcolor=BORDER,
+                    troughcolor=SURFACE, selectbackground=ACCENT, selectforeground="#ffffff",
+                    font=base, focuscolor=ACCENT)
+        s.configure("TFrame", background=BG)
+        s.configure("Card.TFrame", background=SURFACE)
+        s.configure("Sidebar.TFrame", background=SIDEBAR_BG)
+        s.configure("TLabel", background=BG, foreground=TEXT)
+        s.configure("Card.TLabel", background=SURFACE, foreground=TEXT)
+        s.configure("Title.TLabel", background=BG, foreground=TEXT, font=("Segoe UI Semibold", 13))
+        s.configure("CardTitle.TLabel", background=SURFACE, foreground=TEXT, font=("Segoe UI Semibold", 12))
+        s.configure("Brand.TLabel", background=SIDEBAR_BG, foreground=TEXT, font=("Segoe UI", 16, "bold"))
+        s.configure("AboutBrand.TLabel", background=SURFACE, foreground=TEXT, font=("Segoe UI", 22, "bold"))
+        s.configure("Muted.TLabel", background=BG, foreground=MUTED, font=("Segoe UI", 9))
+        s.configure("CardMuted.TLabel", background=SURFACE, foreground=MUTED, font=("Segoe UI", 9))
+        s.configure("FooterMuted.TLabel", background=SIDEBAR_BG, foreground=MUTED, font=("Segoe UI", 9))
+        s.configure("Link.TLabel", background=BG, foreground=ACCENT_TEXT, font=("Segoe UI Semibold", 9))
+        s.configure("CardLink.TLabel", background=SURFACE, foreground=ACCENT_TEXT, font=("Segoe UI Semibold", 9))
+        s.configure("FooterLink.TLabel", background=SIDEBAR_BG, foreground=ACCENT_TEXT, font=("Segoe UI Semibold", 9))
+        s.configure("Status.TLabel", background=SURFACE, foreground=TEXT, font=("Segoe UI Semibold", 9))
+        s.configure("Pill.TLabel", background=SURFACE, foreground=TEXT, font=("Segoe UI Semibold", 9))
+        s.configure("Section.TLabel", background=BG, foreground=TEXT, font=("Segoe UI Semibold", 15))
+
+        s.configure("TButton", background=SURFACE_ALT, foreground=TEXT, bordercolor=BORDER,
+                    darkcolor=SURFACE_ALT, lightcolor=SURFACE_ALT, padding=(12, 6),
+                    relief="flat", focusthickness=0, font=("Segoe UI Semibold", 9))
+        s.map("TButton",
+              background=[("pressed", SURFACE_PRESS), ("active", SURFACE_HOVER), ("disabled", SURFACE)],
+              bordercolor=[("active", "#3b4966"), ("disabled", BORDER)],
+              foreground=[("disabled", MUTED_DIM)])
+
+        s.configure("Accent.TButton", background=ACCENT, foreground="#ffffff", bordercolor=ACCENT,
+                    darkcolor=ACCENT, lightcolor=ACCENT, padding=(12, 6),
+                    relief="flat", focusthickness=0, font=("Segoe UI Semibold", 9))
+        s.map("Accent.TButton",
+              background=[("pressed", ACCENT_DARK), ("active", ACCENT_HOVER), ("disabled", ACCENT_SOFT)],
+              bordercolor=[("active", ACCENT_HOVER)],
+              foreground=[("disabled", MUTED)])
+
+        s.configure("Big.TButton", background=SURFACE_ALT, foreground=TEXT, bordercolor=BORDER,
+                    darkcolor=SURFACE_ALT, lightcolor=SURFACE_ALT, padding=(14, 10),
+                    relief="flat", focusthickness=0, font=("Segoe UI Semibold", 10))
+        s.map("Big.TButton",
+              background=[("pressed", SURFACE_PRESS), ("active", SURFACE_HOVER)],
+              bordercolor=[("active", "#475569")])
+
+        s.configure("PrimaryBig.TButton", background=ACCENT, foreground="#ffffff", bordercolor=ACCENT,
+                    darkcolor=ACCENT, lightcolor=ACCENT, padding=(14, 10),
+                    relief="flat", focusthickness=0, font=("Segoe UI Semibold", 10))
+        s.map("PrimaryBig.TButton",
+              background=[("pressed", ACCENT_DARK), ("active", ACCENT_HOVER)],
+              bordercolor=[("active", ACCENT_HOVER)])
+
+        s.configure("StopBig.TButton", background="#28161d", foreground="#fca5a5", bordercolor="#5b2331",
+                    darkcolor="#28161d", lightcolor="#28161d", padding=(14, 10),
+                    relief="flat", focusthickness=0, font=("Segoe UI Semibold", 10))
+        s.map("StopBig.TButton",
+              background=[("pressed", "#451a26"), ("active", "#3a1b25")],
+              bordercolor=[("active", BAD)],
+              foreground=[("active", "#ffffff")])
+
+        s.configure("TEntry", fieldbackground=INPUT_BG, foreground=TEXT, bordercolor=BORDER,
+                    lightcolor=INPUT_BG, darkcolor=INPUT_BG, insertcolor=TEXT, padding=(8, 5))
+        s.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)],
+              darkcolor=[("focus", ACCENT)], fieldbackground=[("disabled", SURFACE)])
+
+        s.configure("TSpinbox", fieldbackground=INPUT_BG, background=SURFACE_ALT, foreground=TEXT,
+                    bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER, arrowcolor=MUTED, padding=(6, 4))
+        s.map("TSpinbox", bordercolor=[("focus", ACCENT)], arrowcolor=[("active", TEXT)])
+
+        s.configure("TCombobox", fieldbackground=INPUT_BG, background=SURFACE_ALT, foreground=TEXT,
+                    bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER, arrowcolor=MUTED, padding=(6, 4))
+        s.map("TCombobox",
+              fieldbackground=[("readonly", INPUT_BG)],
+              foreground=[("readonly", TEXT)],
+              selectbackground=[("readonly", INPUT_BG)],
+              selectforeground=[("readonly", TEXT)],
+              bordercolor=[("focus", ACCENT)],
+              arrowcolor=[("active", TEXT)])
+
+        s.configure("TCheckbutton", background=BG, foreground=TEXT, indicatorbackground=INPUT_BG,
+                    indicatorforeground=ACCENT, indicatorcolor=INPUT_BG, focusthickness=0, padding=(2, 3))
+        s.map("TCheckbutton",
+              background=[("active", BG)],
+              indicatorbackground=[("selected", ACCENT), ("active", SURFACE_HOVER)],
+              indicatorcolor=[("selected", ACCENT), ("active", SURFACE_HOVER)],
+              foreground=[("disabled", MUTED_DIM)])
+
+        s.configure("Card.TCheckbutton", background=SURFACE, foreground=TEXT, indicatorbackground=INPUT_BG,
+                    indicatorforeground=ACCENT, indicatorcolor=INPUT_BG, focusthickness=0, padding=(2, 3))
+        s.map("Card.TCheckbutton",
+              background=[("active", SURFACE)],
+              indicatorbackground=[("selected", ACCENT), ("active", SURFACE_HOVER)],
+              indicatorcolor=[("selected", ACCENT), ("active", SURFACE_HOVER)],
+              foreground=[("disabled", MUTED_DIM)])
+
+        s.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT,
+                    bordercolor=SURFACE, lightcolor=SURFACE, darkcolor=SURFACE,
+                    rowheight=28, font=base, relief="flat", borderwidth=0)
+        s.configure("Treeview.Heading", background=SURFACE_ALT, foreground=MUTED,
+                    bordercolor=BORDER, lightcolor=SURFACE_ALT, darkcolor=SURFACE_ALT,
+                    relief="flat", padding=(8, 6), font=("Segoe UI Semibold", 9))
+        s.map("Treeview",
+              background=[("selected", ACCENT_SOFT)],
+              foreground=[("selected", "#ffffff")])
+        s.map("Treeview.Heading",
+              background=[("active", SURFACE_HOVER)],
+              foreground=[("active", TEXT)])
+
+        s.configure("Vertical.TScrollbar", background=SURFACE_ALT, troughcolor=SURFACE,
+                    bordercolor=SURFACE, lightcolor=SURFACE_ALT, darkcolor=SURFACE_ALT,
+                    arrowcolor=MUTED, relief="flat", gripcount=0)
+        s.map("Vertical.TScrollbar", background=[("active", SURFACE_HOVER), ("pressed", ACCENT)])
+        s.configure("Horizontal.TScrollbar", background=SURFACE_ALT, troughcolor=SURFACE,
+                    bordercolor=SURFACE, lightcolor=SURFACE_ALT, darkcolor=SURFACE_ALT,
+                    arrowcolor=MUTED, relief="flat", gripcount=0)
+        s.map("Horizontal.TScrollbar", background=[("active", SURFACE_HOVER), ("pressed", ACCENT)])
+        s.configure("TSeparator", background=BORDER)
 
     def _build(self):
-        header = ttk.Frame(self.root, padding=(16, 12, 16, 4))
+        # Top header bar
+        header_wrap = tk.Frame(self.root, bg=SIDEBAR_BG)
+        header_wrap.pack(fill="x")
+        header = tk.Frame(header_wrap, bg=SIDEBAR_BG, padx=16, pady=10)
         header.pack(fill="x")
-        ttk.Label(header, text=APP_NAME, style="Brand.TLabel").pack(side="left")
-        ttk.Label(header, text="  block apps · limit speed · gaming modes · boost · game tunnel · stream", style="Muted.TLabel").pack(
-            side="left", pady=(8, 0))
-        self.lbl_gaming = ttk.Label(header, style="Status.TLabel")
-        self.lbl_gaming.pack(side="right")
-        self.lbl_shaper = ttk.Label(header, style="Status.TLabel")
-        self.lbl_shaper.pack(side="right", padx=16)
+
+        brand = tk.Frame(header, bg=SIDEBAR_BG)
+        brand.pack(side="left")
+        try:
+            self._header_logo = tk.PhotoImage(file=asset("laglock-256.png")).subsample(9, 9)
+            tk.Label(brand, image=self._header_logo, bg=SIDEBAR_BG, bd=0).pack(side="left", padx=(0, 10))
+        except tk.TclError:
+            pass
+        ttk.Label(brand, text=APP_NAME, style="Brand.TLabel").pack(side="left")
+        tk.Label(brand, text=f"v{__version__}", bg=ACCENT_SOFT, fg=ACCENT_TEXT,
+                 font=("Segoe UI Semibold", 8), padx=7, pady=2).pack(side="left", padx=(8, 0), pady=(2, 0))
+
+        pills = tk.Frame(header, bg=SIDEBAR_BG)
+        pills.pack(side="right")
+        gaming_pill = tk.Frame(pills, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=4)
+        gaming_pill.pack(side="right")
+        self.lbl_gaming = ttk.Label(gaming_pill, style="Pill.TLabel")
+        self.lbl_gaming.pack()
+        shaper_pill = tk.Frame(pills, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=4)
+        shaper_pill.pack(side="right", padx=(0, 8))
+        self.lbl_shaper = ttk.Label(shaper_pill, style="Pill.TLabel")
+        self.lbl_shaper.pack()
+
+        tk.Frame(header_wrap, height=1, bg=BORDER).pack(fill="x")
 
         if not self.admin:
-            warn = ttk.Label(self.root, padding=(16, 2), foreground=BAD,
-                             text="Not running as administrator: blocking, limits, gaming modes and Boost are off. "
-                                  "Start LagLock with run.bat or 'Run as administrator'.")
-            warn.pack(fill="x")
+            warn_box = tk.Frame(self.root, bg="#28141a", highlightbackground="#7f1d1d", highlightthickness=1,
+                                padx=14, pady=6)
+            warn_box.pack(fill="x", padx=14, pady=(10, 0))
+            tk.Label(warn_box, bg="#28141a", fg="#fca5a5", font=("Segoe UI Semibold", 9), anchor="w",
+                     text="⚠  Not running as administrator — blocking, speed limits, gaming modes and Boost are disabled. "
+                          "Start LagLock with run.bat or 'Run as administrator'.").pack(fill="x")
 
-        nb = ttk.Notebook(self.root)
-        nb.pack(fill="both", expand=True, padx=12, pady=8)
-        nb.add(self._build_gaming(nb), text="  Gaming mode  ")
-        nb.add(self._build_tunnel(nb), text="  Game tunnel  ")
-        nb.add(self._build_stream(nb), text="  Stream  ")
-        nb.add(self._build_apps(nb), text="  Apps  ")
-        nb.add(self._build_settings(nb), text="  Settings  ")
-        nb.add(self._build_about(nb), text="  About  ")
+        # Main workspace: left navigation rail + content pages
+        body = tk.Frame(self.root, bg=BG)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
 
-        footer = ttk.Frame(self.root, padding=(16, 2, 16, 6))
-        footer.pack(fill="x", side="bottom")
-        credit = ttk.Label(footer, text=f"{APP_NAME} by {AUTHOR}", style="Link.TLabel", cursor="hand2")
+        sidebar = tk.Frame(body, bg=SIDEBAR_BG, width=196)
+        sidebar.grid(row=0, column=0, sticky="ns")
+        sidebar.grid_propagate(False)
+        tk.Frame(body, width=1, bg=BORDER).grid(row=0, column=0, sticky="nse")
+
+        nav_top = tk.Frame(sidebar, bg=SIDEBAR_BG, pady=12, padx=10)
+        nav_top.pack(fill="x")
+        nav_bottom = tk.Frame(sidebar, bg=SIDEBAR_BG, pady=12, padx=10)
+        nav_bottom.pack(side="bottom", fill="x")
+        tk.Frame(sidebar, height=1, bg=BORDER).pack(side="bottom", fill="x", padx=12)
+
+        self._pages = {}
+        self._nav_items = {}
+        self._active_tab = None
+
+        content = ttk.Frame(body)
+        content.grid(row=0, column=1, sticky="nsew")
+        content.rowconfigure(0, weight=1)
+        content.columnconfigure(0, weight=1)
+
+        tabs = [
+            ("gaming", "🎮", "Gaming mode", self._build_gaming, nav_top),
+            ("tunnel", "🛡", "Game tunnel", self._build_tunnel, nav_top),
+            ("stream", "📡", "Stream", self._build_stream, nav_top),
+            ("apps", "🌐", "Apps", self._build_apps, nav_top),
+            ("settings", "⚙", "Settings", self._build_settings, nav_bottom),
+            ("about", "ℹ", "About", self._build_about, nav_bottom),
+        ]
+        for idx, (key, icon, label, builder, nav_parent) in enumerate(tabs, start=1):
+            page = builder(content)
+            page.grid(row=0, column=0, sticky="nsew")
+            self._pages[key] = page
+            self._nav_items[key] = self._make_nav_item(nav_parent, key, icon, label)
+            self.root.bind(f"<Control-Key-{idx}>", lambda _e, k=key: self._select_tab(k))
+
+        self._select_tab("gaming")
+
+        # Footer status bar
+        footer_wrap = tk.Frame(self.root, bg=SIDEBAR_BG)
+        footer_wrap.pack(fill="x", side="bottom")
+        tk.Frame(footer_wrap, height=1, bg=BORDER).pack(fill="x")
+        footer = tk.Frame(footer_wrap, bg=SIDEBAR_BG, padx=16, pady=6)
+        footer.pack(fill="x")
+        tk.Label(footer, text="●", bg=SIDEBAR_BG, fg=ACCENT_TEXT, font=("Segoe UI", 8)).pack(side="left", padx=(0, 6))
+        self.status = ttk.Label(footer, style="FooterMuted.TLabel", text="Ready.")
+        self.status.pack(side="left", fill="x", expand=True)
+        credit = ttk.Label(footer, text=f"{APP_NAME} by {AUTHOR}", style="FooterLink.TLabel", cursor="hand2")
         credit.pack(side="right")
         credit.bind("<Button-1>", lambda e: webbrowser.open(REPO_URL))
-        self.status = ttk.Label(footer, style="Muted.TLabel", text="Ready.")
-        self.status.pack(side="left", fill="x", expand=True)
+
+    def _make_nav_item(self, parent, key, icon, label):
+        row = tk.Frame(parent, bg=SIDEBAR_BG, cursor="hand2")
+        row.pack(fill="x", pady=2)
+        bar = tk.Frame(row, bg=SIDEBAR_BG, width=3)
+        bar.pack(side="left", fill="y")
+        inner = tk.Frame(row, bg=SIDEBAR_BG, padx=10, pady=8)
+        inner.pack(side="left", fill="x", expand=True)
+        ico = tk.Label(inner, text=icon, bg=SIDEBAR_BG, fg=MUTED, font=("Segoe UI Emoji", 10), width=2)
+        ico.pack(side="left")
+        lbl = tk.Label(inner, text=label, bg=SIDEBAR_BG, fg=MUTED, font=("Segoe UI Semibold", 10), anchor="w")
+        lbl.pack(side="left", padx=(6, 0), fill="x", expand=True)
+
+        def on_click(_e=None):
+            self._select_tab(key)
+
+        def on_enter(_e=None):
+            if self._active_tab != key:
+                for w in (row, inner, ico, lbl):
+                    w.configure(bg=SURFACE)
+
+        def on_leave(_e=None):
+            if self._active_tab != key:
+                for w in (row, inner, ico, lbl):
+                    w.configure(bg=SIDEBAR_BG)
+
+        for w in (row, bar, inner, ico, lbl):
+            w.bind("<Button-1>", on_click)
+            w.bind("<Enter>", on_enter)
+            w.bind("<Leave>", on_leave)
+        return (row, bar, inner, ico, lbl)
+
+    def _select_tab(self, key):
+        if key not in self._pages:
+            return
+        self._active_tab = key
+        self._pages[key].tkraise()
+        for k, (row, bar, inner, ico, lbl) in self._nav_items.items():
+            active = k == key
+            bg = SURFACE_ALT if active else SIDEBAR_BG
+            fg = TEXT if active else MUTED
+            bar.configure(bg=ACCENT if active else SIDEBAR_BG)
+            for w in (row, inner, ico, lbl):
+                w.configure(bg=bg)
+            ico.configure(fg=ACCENT_TEXT if active else MUTED)
+            lbl.configure(fg=fg)
 
     # ------------------------------------------------------- gaming tab
 
     def _build_gaming(self, parent):
-        tab = ttk.Frame(parent, padding=12)
+        tab = ttk.Frame(parent, padding=16)
         tab.columnconfigure(0, weight=3)
-        tab.columnconfigure(1, weight=2)
-        tab.rowconfigure(1, weight=1)
+        tab.columnconfigure(1, weight=2, minsize=330)
+        tab.rowconfigure(0, weight=1)
 
-        ttk.Label(tab, text="Your games", style="Title.TLabel").grid(row=0, column=0, sticky="w")
-        frame = ttk.Frame(tab)
-        frame.grid(row=1, column=0, sticky="nsew", pady=6)
+        left_card, left = _make_card(tab, padding=14)
+        left_card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        left.rowconfigure(1, weight=1)
+        left.columnconfigure(0, weight=1)
+
+        top = ttk.Frame(left, style="Card.TFrame")
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ttk.Label(top, text="Your games", style="CardTitle.TLabel").pack(side="left")
+        self.lbl_games_count = ttk.Label(top, text="", style="CardMuted.TLabel")
+        self.lbl_games_count.pack(side="left", padx=(8, 0), pady=(2, 0))
+        self.game_filter_var = tk.StringVar()
+        self.game_filter_var.trace_add("write", lambda *a: self._render_games())
+        ttk.Entry(top, textvariable=self.game_filter_var, width=22).pack(side="right")
+        ttk.Label(top, text="Search  ", style="CardMuted.TLabel").pack(side="right")
+
+        frame = ttk.Frame(left, style="Card.TFrame")
+        frame.grid(row=1, column=0, sticky="nsew")
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
         self.tv_games = ttk.Treeview(frame, columns=("source", "folder"), selectmode="browse")
         self.tv_games.heading("#0", text="Game")
         self.tv_games.heading("source", text="From")
         self.tv_games.heading("folder", text="Folder")
-        self.tv_games.column("#0", width=230)
+        self.tv_games.column("#0", width=190)
         self.tv_games.column("source", width=70, stretch=False)
-        self.tv_games.column("folder", width=260)
+        self.tv_games.column("folder", width=200)
+        self.tv_games.tag_configure("odd", background="#191f2c")
         self.tv_games.grid(row=0, column=0, sticky="nsew")
         sb = ttk.Scrollbar(frame, orient="vertical", command=self.tv_games.yview)
         sb.grid(row=0, column=1, sticky="ns")
         self.tv_games.configure(yscrollcommand=sb.set)
         self.tv_games.bind("<Double-1>", lambda e: self.start_gaming("focus"))
 
-        row = ttk.Frame(tab)
-        row.grid(row=2, column=0, sticky="w")
+        row = ttk.Frame(left, style="Card.TFrame")
+        row.grid(row=2, column=0, sticky="ew", pady=(10, 0))
         ttk.Button(row, text="Rescan", command=self.refresh_games).pack(side="left")
         ttk.Button(row, text="Add game folder…", command=self.add_game).pack(side="left", padx=6)
         ttk.Button(row, text="Hide from list", command=self.hide_game).pack(side="left")
 
-        side = ttk.Frame(tab, padding=(18, 0, 0, 0))
-        side.grid(row=0, column=1, rowspan=3, sticky="nsew")
-        ttk.Label(side, text="Start a mode", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(side, style="Muted.TLabel", wraplength=340, justify="left",
-                  text="Pick a game, then a mode. Every other program loses internet until you go "
-                       "back to normal. The game's launcher and anti-cheat stay allowed.").pack(
-            anchor="w", pady=(2, 12))
+        side = ttk.Frame(tab)
+        side.grid(row=0, column=1, sticky="nsew")
 
-        ttk.Button(side, text="🎧  Squad mode", style="Big.TButton",
+        mode_card, mode_box = _make_card(
+            side, title="Start a mode",
+            subtitle="Pick a game, then a mode. Every other program loses internet until you go back to normal. "
+                     "The game's launcher and anti-cheat stay allowed.",
+            padding=14, wraplength=290,
+        )
+        mode_card.pack(fill="x")
+
+        ttk.Button(mode_box, text="🎧  Squad mode", style="PrimaryBig.TButton",
                    command=lambda: self.start_gaming("squad")).pack(fill="x")
-        ttk.Label(side, text="Game + Discord + browsers", style="Muted.TLabel").pack(anchor="w", pady=(2, 12))
-        ttk.Button(side, text="🎯  Focus mode", style="Big.TButton",
+        ttk.Label(mode_box, text="Game + Discord + browsers", style="CardMuted.TLabel").pack(
+            anchor="w", pady=(3, 10))
+        ttk.Button(mode_box, text="🎯  Focus mode", style="PrimaryBig.TButton",
                    command=lambda: self.start_gaming("focus")).pack(fill="x")
-        ttk.Label(side, text="Game only. Nothing else gets online.", style="Muted.TLabel").pack(
-            anchor="w", pady=(2, 12))
-        ttk.Separator(side).pack(fill="x", pady=6)
-        ttk.Button(side, text="⏹  Back to normal", style="Big.TButton", command=self.stop_gaming).pack(fill="x")
-        self.lbl_mode_detail = ttk.Label(side, style="Muted.TLabel", wraplength=340, justify="left")
+        ttk.Label(mode_box, text="Game only. Nothing else gets online.", style="CardMuted.TLabel").pack(
+            anchor="w", pady=(3, 12))
+        tk.Frame(mode_box, height=1, bg=BORDER).pack(fill="x", pady=(0, 12))
+        ttk.Button(mode_box, text="⏹  Back to normal", style="StopBig.TButton", command=self.stop_gaming).pack(
+            fill="x")
+        self.lbl_mode_detail = ttk.Label(mode_box, style="CardMuted.TLabel", wraplength=290, justify="left")
         self.lbl_mode_detail.pack(anchor="w", pady=(10, 0))
 
-        ttk.Separator(side).pack(fill="x", pady=12)
-        ttk.Label(side, text="Boost mode", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(side, style="Muted.TLabel", wraplength=340, justify="left",
-                  text="Frees CPU, disk and RAM: pauses safe background services, closes sync apps and "
-                       "updaters, uses the fastest power plan. Works with or without a gaming mode.").pack(
-            anchor="w", pady=(2, 8))
-        row = ttk.Frame(side)
-        row.pack(fill="x")
-        ttk.Button(row, text="⚡  Boost on", style="Big.TButton", command=self.start_boost).pack(
+        boost_card, boost_box = _make_card(
+            side, title="Boost mode",
+            subtitle="Frees CPU, disk and RAM: pauses safe background services, closes sync apps and updaters, "
+                     "uses the fastest power plan. Works with or without a gaming mode.",
+            padding=14, wraplength=290,
+        )
+        boost_card.pack(fill="x", pady=(12, 0))
+        brow = ttk.Frame(boost_box, style="Card.TFrame")
+        brow.pack(fill="x")
+        ttk.Button(brow, text="⚡  Boost on", style="PrimaryBig.TButton", command=self.start_boost).pack(
             side="left", fill="x", expand=True)
-        ttk.Button(row, text="↩  Boost off", style="Big.TButton", command=self.stop_boost).pack(
-            side="left", fill="x", expand=True, padx=(6, 0))
-        link = ttk.Label(side, text="Choose what Boost stops…", style="Link.TLabel", cursor="hand2")
-        link.pack(anchor="w", pady=(6, 0))
+        ttk.Button(brow, text="↩  Boost off", style="StopBig.TButton", command=self.stop_boost).pack(
+            side="left", fill="x", expand=True, padx=(8, 0))
+        link = ttk.Label(boost_box, text="Choose what Boost stops…", style="CardLink.TLabel", cursor="hand2")
+        link.pack(anchor="w", pady=(10, 0))
         link.bind("<Button-1>", lambda e: self.choose_boost())
         return tab
 
     # ------------------------------------------------------- tunnel tab
 
     def _build_tunnel(self, parent):
-        tab = ttk.Frame(parent, padding=12)
+        tab = ttk.Frame(parent, padding=16)
         tab.columnconfigure(0, weight=3)
-        tab.columnconfigure(1, weight=2)
-        tab.rowconfigure(2, weight=1)
+        tab.columnconfigure(1, weight=2, minsize=330)
+        tab.rowconfigure(0, weight=1)
 
-        ttk.Label(tab, text="Your tunnels", style="Title.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(tab, style="Muted.TLabel", wraplength=560, justify="left", text=(
-            "Send your game's traffic through your own WireGuard server close to the game's servers, "
-            "for a shorter and steadier route than your internet provider gives you.")).grid(
-            row=1, column=0, sticky="w", pady=(2, 6))
-        frame = ttk.Frame(tab)
-        frame.grid(row=2, column=0, sticky="nsew")
+        left_card, left = _make_card(
+            tab, title="Your tunnels",
+            subtitle="Send your game's traffic through your own WireGuard server close to the game's servers, "
+                     "for a shorter and steadier route than your internet provider gives you.",
+            padding=14, wraplength=440,
+        )
+        left_card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+
+        frame = ttk.Frame(left, style="Card.TFrame")
+        frame.pack(fill="both", expand=True)
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
         self.tv_tunnels = ttk.Treeview(frame, columns=("server", "state"), selectmode="browse")
         self.tv_tunnels.heading("#0", text="Name")
         self.tv_tunnels.heading("server", text="Server")
         self.tv_tunnels.heading("state", text="Status")
-        self.tv_tunnels.column("#0", width=150)
-        self.tv_tunnels.column("server", width=300)
-        self.tv_tunnels.column("state", width=110, stretch=False)
+        self.tv_tunnels.column("#0", width=130)
+        self.tv_tunnels.column("server", width=210)
+        self.tv_tunnels.column("state", width=95, stretch=False)
         self.tv_tunnels.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(frame, orient="vertical", command=self.tv_tunnels.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        self.tv_tunnels.configure(yscrollcommand=sb.set)
         self.tv_tunnels.bind("<Double-1>", lambda e: self.edit_tunnel())
         self.tv_tunnels.bind("<<TreeviewSelect>>", lambda e: self._show_tunnel_detail())
 
-        row = ttk.Frame(tab)
-        row.grid(row=3, column=0, sticky="w", pady=(6, 0))
+        row = ttk.Frame(left, style="Card.TFrame")
+        row.pack(fill="x", pady=(10, 0))
         ttk.Button(row, text="Add your server…", style="Accent.TButton", command=self.add_tunnel).pack(side="left")
         ttk.Button(row, text="Import .conf…", command=self.import_tunnel).pack(side="left", padx=6)
         ttk.Button(row, text="Edit…", command=self.edit_tunnel).pack(side="left")
@@ -756,34 +1131,40 @@ class LagLockApp:
         ttk.Button(row, text="Open folder", command=lambda: (tunnel._secure_dir(), os.startfile(tunnel.TUNNEL_DIR))
                    ).pack(side="left")
 
-        side = ttk.Frame(tab, padding=(18, 0, 0, 0))
-        side.grid(row=0, column=1, rowspan=4, sticky="nsew")
-        ttk.Label(side, text="Connection", style="Title.TLabel").pack(anchor="w")
-        self.lbl_tunnel_state = ttk.Label(side, style="Status.TLabel", wraplength=340, justify="left")
-        self.lbl_tunnel_state.pack(anchor="w", pady=(2, 10))
-        ttk.Button(side, text="🔗  Connect", style="Big.TButton", command=self.connect_tunnel).pack(fill="x")
-        ttk.Label(side, text="Uses the tunnel picked on the left", style="Muted.TLabel").pack(
-            anchor="w", pady=(2, 10))
-        ttk.Button(side, text="⛓  Disconnect", style="Big.TButton", command=self.disconnect_tunnel).pack(fill="x")
-        ttk.Label(side, text="Back to your normal internet", style="Muted.TLabel").pack(anchor="w", pady=(2, 10))
-        self.lbl_tunnel_detail = ttk.Label(side, style="Muted.TLabel", wraplength=340, justify="left")
+        side = ttk.Frame(tab)
+        side.grid(row=0, column=1, sticky="nsew")
+
+        conn_card, conn = _make_card(side, title="Connection", padding=14)
+        conn_card.pack(fill="x")
+        self.lbl_tunnel_state = ttk.Label(conn, style="Status.TLabel", wraplength=290, justify="left")
+        self.lbl_tunnel_state.pack(anchor="w", pady=(0, 10))
+        ttk.Button(conn, text="🔗  Connect", style="PrimaryBig.TButton", command=self.connect_tunnel).pack(fill="x")
+        ttk.Label(conn, text="Uses the tunnel picked on the left", style="CardMuted.TLabel").pack(
+            anchor="w", pady=(3, 10))
+        ttk.Button(conn, text="⛓  Disconnect", style="StopBig.TButton", command=self.disconnect_tunnel).pack(fill="x")
+        ttk.Label(conn, text="Back to your normal internet", style="CardMuted.TLabel").pack(anchor="w", pady=(3, 10))
+        self.lbl_tunnel_detail = ttk.Label(conn, style="CardMuted.TLabel", wraplength=290, justify="left")
         self.lbl_tunnel_detail.pack(anchor="w")
 
-        ttk.Separator(side).pack(fill="x", pady=10)
-        prow = ttk.Frame(side)
+        tk.Frame(conn, height=1, bg=BORDER).pack(fill="x", pady=12)
+        prow = ttk.Frame(conn, style="Card.TFrame")
         prow.pack(fill="x")
         ttk.Button(prow, text="Test ping", command=self.ping_tunnel).pack(side="left")
-        self.lbl_ping = ttk.Label(prow, style="Muted.TLabel", wraplength=250, justify="left")
-        self.lbl_ping.pack(side="left", padx=8)
+        self.lbl_ping = ttk.Label(prow, style="CardMuted.TLabel", wraplength=195, justify="left")
+        self.lbl_ping.pack(side="left", padx=10)
 
-        ttk.Separator(side).pack(fill="x", pady=10)
-        self.lbl_wg = ttk.Label(side, wraplength=340, justify="left")
+        wg_card, wg_box = _make_card(side, title="WireGuard for Windows", padding=14)
+        wg_card.pack(fill="both", expand=True, pady=(12, 0))
+        self.lbl_wg = ttk.Label(wg_box, style="Card.TLabel", wraplength=290, justify="left")
         self.lbl_wg.pack(anchor="w")
-        self.btn_wg = ttk.Button(side, text="Install WireGuard", command=self.install_wireguard)
-        ttk.Label(side, style="Muted.TLabel", wraplength=340, justify="left", text=(
+        wg_btn_slot = ttk.Frame(wg_box, style="Card.TFrame")
+        wg_btn_slot.pack(anchor="w", fill="x")
+        self.btn_wg = ttk.Button(wg_btn_slot, text="Install WireGuard", style="Accent.TButton",
+                                 command=self.install_wireguard)
+        ttk.Label(wg_box, style="CardMuted.TLabel", wraplength=290, justify="left", text=(
             "The tunnel stays on after LagLock closes, like any VPN. While it is on, all your PC's traffic "
             "goes through your server: disconnect for big downloads. Gaming modes allow WireGuard "
-            "automatically.")).pack(anchor="w", side="bottom", pady=(10, 0))
+            "automatically.")).pack(anchor="w", side="bottom", pady=(12, 0))
         self._tunnel_running = tunnel.running_tunnels()
         self._tunnel_stats = None
         self.render_tunnels()
@@ -823,7 +1204,7 @@ class LagLockApp:
         elif other:
             text, color = f"● Another WireGuard tunnel is on: {', '.join(other)}", WARN
         else:
-            text, color = "● Not connected (normal internet)", "#374151"
+            text, color = "● Not connected (normal internet)", MUTED
         self.lbl_tunnel_state.configure(text=text, foreground=color)
         s = self._tunnel_stats
         if mine and s:
@@ -1051,7 +1432,7 @@ class LagLockApp:
             self.lbl_ping.configure(text="Connect first: the test pings your server through the tunnel.",
                                     foreground=WARN)
             return
-        self.lbl_ping.configure(text=f"Pinging {target} 10×…", foreground="#6b7280")
+        self.lbl_ping.configure(text=f"Pinging {target} 10×…", foreground=MUTED)
 
         def done(r):
             if not r["times"]:
@@ -1142,17 +1523,36 @@ class LagLockApp:
 
         def done(result):
             self.games = result
-            self.tv_games.delete(*self.tv_games.get_children())
-            for i, g in enumerate(result):
-                self.tv_games.insert("", "end", iid=str(i), text=g["name"],
-                                     values=(g["source"], g["folders"][0] if g["folders"] else ""))
-            active = self.cfg["gaming"].get("game")
-            for i, g in enumerate(result):
-                if g["name"] == active:
-                    self.tv_games.selection_set(str(i))
-                    self.tv_games.see(str(i))
+            self._render_games(select_active=True)
             self.set_status(f"Found {len(result)} games.")
         self.run_bg(work, done, "Scanning for games…", exclusive=False)
+
+    def _render_games(self, select_active=False):
+        keep = self.tv_games.selection()
+        query = self.game_filter_var.get().strip().lower() if hasattr(self, "game_filter_var") else ""
+        self.tv_games.delete(*self.tv_games.get_children())
+        shown = 0
+        for i, g in enumerate(self.games):
+            folder = g["folders"][0] if g["folders"] else ""
+            if query and query not in g["name"].lower() and query not in g["source"].lower() \
+                    and query not in folder.lower():
+                continue
+            tag = ("odd",) if shown % 2 == 1 else ()
+            self.tv_games.insert("", "end", iid=str(i), text=g["name"], values=(g["source"], folder), tags=tag)
+            shown += 1
+        if hasattr(self, "lbl_games_count"):
+            total = len(self.games)
+            self.lbl_games_count.configure(
+                text=f"{shown}/{total} games" if query else f"{total} game{'s' if total != 1 else ''}")
+        if select_active:
+            active = self.cfg["gaming"].get("game")
+            for i, g in enumerate(self.games):
+                if g["name"] == active and self.tv_games.exists(str(i)):
+                    self.tv_games.selection_set(str(i))
+                    self.tv_games.see(str(i))
+                    return
+        if keep and self.tv_games.exists(keep[0]):
+            self.tv_games.selection_set(keep[0])
 
     def selected_game(self):
         sel = self.tv_games.selection()
@@ -1401,137 +1801,148 @@ class LagLockApp:
         return stream.YouTube(self.stream_settings()["client_secret"])
 
     def _build_stream(self, parent):
-        tab = ttk.Frame(parent, padding=12)
+        sf = ScrollableFrame(parent, bg=BG)
+        tab = sf.inner
+        tab.configure(padding=16)
         tab.columnconfigure(0, weight=1, uniform="s")
         tab.columnconfigure(1, weight=1, uniform="s")
         s = self.stream_settings()
         left = ttk.Frame(tab)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         right = ttk.Frame(tab)
-        right.grid(row=0, column=1, sticky="nsew")
+        right.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
 
         # 1. streaming apps keep internet
-        ttk.Label(left, text="Streaming apps in gaming modes", style="Title.TLabel").pack(anchor="w")
+        apps_card, apps_box = _make_card(left, title="Streaming apps in gaming modes", padding=14)
+        apps_card.pack(fill="x")
         self.stream_allow_var = tk.BooleanVar(value=s["allow_apps"])
         found = stream.installed_streaming_apps()
-        ttk.Checkbutton(left, variable=self.stream_allow_var,
+        ttk.Checkbutton(apps_box, variable=self.stream_allow_var, style="Card.TCheckbutton",
                         text="Keep OBS, Streamlabs, XSplit, Twitch Studio and the alert bot online",
                         command=lambda: self._set_stream("allow_apps", bool(self.stream_allow_var.get()))).pack(
-            anchor="w", pady=(4, 0))
-        ttk.Label(left, style="Muted.TLabel", wraplength=440, justify="left",
+            anchor="w")
+        ttk.Label(apps_box, style="CardMuted.TLabel", wraplength=360, justify="left",
                   text="Found: " + (", ".join(found) if found else "no streaming app yet") +
                        ". Squad and Focus mode block everything else, so your stream never drops.").pack(
-            anchor="w", pady=(2, 0))
+            anchor="w", pady=(6, 0))
 
         # 2. OBS
-        ttk.Separator(left).pack(fill="x", pady=12)
-        ttk.Label(left, text="OBS Studio", style="Title.TLabel").pack(anchor="w")
-        self.lbl_obs = ttk.Label(left, style="Status.TLabel", text="Checking OBS…", wraplength=440, justify="left")
-        self.lbl_obs.pack(anchor="w", pady=(2, 6))
-        row = ttk.Frame(left)
+        obs_card, obs_box = _make_card(left, title="OBS Studio", padding=14)
+        obs_card.pack(fill="x", pady=(12, 0))
+        self.lbl_obs = ttk.Label(obs_box, style="Status.TLabel", text="Checking OBS…", wraplength=360, justify="left")
+        self.lbl_obs.pack(anchor="w", pady=(0, 8))
+        row = ttk.Frame(obs_box, style="Card.TFrame")
         row.pack(fill="x")
         ttk.Button(row, text="Set up OBS connection", command=self.obs_connect).pack(side="left")
         ttk.Button(row, text="Open OBS", command=self.obs_open).pack(side="left", padx=6)
         ttk.Button(row, text="Build stream scenes", command=self.obs_build).pack(side="left")
-        row = ttk.Frame(left)
-        row.pack(fill="x", pady=(8, 0))
+        row = ttk.Frame(obs_box, style="Card.TFrame")
+        row.pack(fill="x", pady=(10, 0))
         self.scene_buttons = {}
-        for name in stream.SCENES:
+        for idx, name in enumerate(stream.SCENES):
             b = ttk.Button(row, text=name, command=lambda n=name: self.obs_scene(n))
-            b.pack(side="left", fill="x", expand=True, padx=(0, 4))
+            b.pack(side="left", fill="x", expand=True, padx=(0 if idx == 0 else 4, 0))
             self.scene_buttons[name] = b
-        row = ttk.Frame(left)
-        row.pack(fill="x", pady=(6, 0))
-        ttk.Button(row, text="▶  Start streaming", style="Big.TButton",
+        row = ttk.Frame(obs_box, style="Card.TFrame")
+        row.pack(fill="x", pady=(10, 0))
+        ttk.Button(row, text="▶  Start streaming", style="PrimaryBig.TButton",
                    command=lambda: self.obs_stream(True)).pack(side="left", fill="x", expand=True)
-        ttk.Button(row, text="■  Stop streaming", style="Big.TButton",
-                   command=lambda: self.obs_stream(False)).pack(side="left", fill="x", expand=True, padx=(6, 0))
+        ttk.Button(row, text="■  Stop streaming", style="StopBig.TButton",
+                   command=lambda: self.obs_stream(False)).pack(side="left", fill="x", expand=True, padx=(8, 0))
         self.auto_scene_var = tk.BooleanVar(value=s["auto_scenes"])
-        ttk.Checkbutton(left, variable=self.auto_scene_var,
+        ttk.Checkbutton(obs_box, variable=self.auto_scene_var, style="Card.TCheckbutton",
                         text="While streaming: game starts → Live Game, game closes → BRB",
                         command=lambda: self._set_stream("auto_scenes", bool(self.auto_scene_var.get()))).pack(
-            anchor="w", pady=(8, 0))
-        row = ttk.Frame(left)
+            anchor="w", pady=(10, 0))
+        row = ttk.Frame(obs_box, style="Card.TFrame")
         row.pack(fill="x", pady=(6, 0))
         self.vertical_var = tk.BooleanVar(value=s["vertical"])
-        ttk.Checkbutton(row, variable=self.vertical_var, text="Also stream vertical (YouTube Shorts feed)",
+        ttk.Checkbutton(row, variable=self.vertical_var, style="Card.TCheckbutton",
+                        text="Also stream vertical (YouTube Shorts)",
                         command=lambda: self._set_stream("vertical", bool(self.vertical_var.get()))).pack(side="left")
         ttk.Button(row, text="Set up vertical…", command=self.obs_vertical_setup).pack(side="right")
-        self.lbl_vertical = ttk.Label(left, style="Muted.TLabel", wraplength=440, justify="left", text="")
-        self.lbl_vertical.pack(anchor="w", pady=(2, 0))
-        ttk.Label(left, style="Muted.TLabel", wraplength=440, justify="left",
+        self.lbl_vertical = ttk.Label(obs_box, style="CardMuted.TLabel", wraplength=360, justify="left", text="")
+        self.lbl_vertical.pack(anchor="w", pady=(4, 0))
+        ttk.Label(obs_box, style="CardMuted.TLabel", wraplength=360, justify="left",
                   text="Build stream scenes makes the scene collection 'LagLock Stream' (and the vertical scenes). "
                        "Set your stream key in OBS under Settings → Stream (or Connect account).").pack(
-            anchor="w", pady=(6, 0))
+            anchor="w", pady=(8, 0))
 
         # 3. alerts + chat bot
-        ttk.Label(right, text="YouTube alerts and chat bot", style="Title.TLabel").pack(anchor="w")
-        self.lbl_bot = ttk.Label(right, style="Status.TLabel", text="", wraplength=440, justify="left")
-        self.lbl_bot.pack(anchor="w", pady=(2, 6))
-        row = ttk.Frame(right)
+        bot_card, bot_box = _make_card(right, title="YouTube alerts and chat bot", padding=14)
+        bot_card.pack(fill="x")
+        self.lbl_bot = ttk.Label(bot_box, style="Status.TLabel", text="", wraplength=360, justify="left")
+        self.lbl_bot.pack(anchor="w", pady=(0, 8))
+        row = ttk.Frame(bot_box, style="Card.TFrame")
         row.pack(fill="x")
         ttk.Button(row, text="Google client file…", command=self.yt_pick_secret).pack(side="left")
-        ttk.Button(row, text="Sign in to YouTube", command=self.yt_sign_in).pack(side="left", padx=6)
+        ttk.Button(row, text="Sign in to YouTube", style="Accent.TButton", command=self.yt_sign_in).pack(
+            side="left", padx=6)
         ttk.Button(row, text="Sign out", command=self.yt_sign_out).pack(side="left")
-        row = ttk.Frame(right)
-        row.pack(fill="x", pady=(6, 0))
-        ttk.Button(row, text="▶  Start alerts", style="Big.TButton", command=self.bot_start).pack(
+        row = ttk.Frame(bot_box, style="Card.TFrame")
+        row.pack(fill="x", pady=(10, 0))
+        ttk.Button(row, text="▶  Start alerts", style="PrimaryBig.TButton", command=self.bot_start).pack(
             side="left", fill="x", expand=True)
-        ttk.Button(row, text="■  Stop alerts", style="Big.TButton", command=self.bot_stop).pack(
-            side="left", fill="x", expand=True, padx=(6, 0))
+        ttk.Button(row, text="■  Stop alerts", style="StopBig.TButton", command=self.bot_stop).pack(
+            side="left", fill="x", expand=True, padx=(8, 0))
         self.thank_var = tk.BooleanVar(value=s["thank"])
-        ttk.Checkbutton(right, variable=self.thank_var,
+        ttk.Checkbutton(bot_box, variable=self.thank_var, style="Card.TCheckbutton",
                         text="Thank new subscribers, Super Chats and members in live chat",
-                        command=lambda: self._set_stream("thank", bool(self.thank_var.get()))).pack(anchor="w", pady=(8, 0))
+                        command=lambda: self._set_stream("thank", bool(self.thank_var.get()))).pack(
+            anchor="w", pady=(10, 0))
 
-        grid = ttk.Frame(right)
-        grid.pack(fill="x", pady=(6, 0))
+        grid = ttk.Frame(bot_box, style="Card.TFrame")
+        grid.pack(fill="x", pady=(8, 0))
         grid.columnconfigure(1, weight=1)
-        ttk.Label(grid, text="Like/subscribe reminder every").grid(row=0, column=0, sticky="w")
+        ttk.Label(grid, text="Like/subscribe reminder every", style="Card.TLabel").grid(row=0, column=0, sticky="w")
         self.promo_var = tk.StringVar(value=str(s["promo_min"]))
-        sp = ttk.Spinbox(grid, from_=0, to=120, width=5, textvariable=self.promo_var,
+        sp = ttk.Spinbox(grid, from_=0, to=120, width=6, textvariable=self.promo_var,
                          command=lambda: self._set_stream("promo_min", self._int(self.promo_var, 15)))
-        sp.grid(row=0, column=1, sticky="w", padx=6)
+        sp.grid(row=0, column=1, sticky="w", padx=8)
         sp.bind("<FocusOut>", lambda e: self._set_stream("promo_min", self._int(self.promo_var, 15)))
-        ttk.Label(grid, text="min (0 = off)", style="Muted.TLabel").grid(row=0, column=2, sticky="w")
-        ttk.Label(grid, text="Overlay colours").grid(row=1, column=0, sticky="w", pady=4)
+        ttk.Label(grid, text="min (0 = off)", style="CardMuted.TLabel").grid(row=0, column=2, sticky="w")
+        ttk.Label(grid, text="Overlay colours", style="Card.TLabel").grid(row=1, column=0, sticky="w", pady=6)
         self.theme_var = tk.StringVar(value=s["theme"])
-        cb = ttk.Combobox(grid, values=["fire", "purple", "ice", "green"], width=10, state="readonly",
+        cb = ttk.Combobox(grid, values=["fire", "purple", "ice", "green"], width=11, state="readonly",
                           textvariable=self.theme_var)
-        cb.grid(row=1, column=1, sticky="w", padx=6)
+        cb.grid(row=1, column=1, sticky="w", padx=8)
         cb.bind("<<ComboboxSelected>>", lambda e: self._set_stream("theme", self.theme_var.get()))
-        ttk.Label(grid, text="Tagline").grid(row=2, column=0, sticky="w")
+        ttk.Label(grid, text="Tagline", style="Card.TLabel").grid(row=2, column=0, sticky="w")
         self.tagline_var = tk.StringVar(value=s["texts"]["tagline"])
-        ent = ttk.Entry(grid, textvariable=self.tagline_var, width=26)
-        ent.grid(row=2, column=1, columnspan=2, sticky="we", padx=6)
+        ent = ttk.Entry(grid, textvariable=self.tagline_var, width=22)
+        ent.grid(row=2, column=1, columnspan=2, sticky="we", padx=8)
         ent.bind("<FocusOut>", lambda e: self._set_text("tagline", self.tagline_var.get()))
         ent.bind("<Return>", lambda e: self._set_text("tagline", self.tagline_var.get()))
 
-        row = ttk.Frame(right)
-        row.pack(fill="x", pady=(6, 0))
+        row = ttk.Frame(bot_box, style="Card.TFrame")
+        row.pack(fill="x", pady=(10, 0))
         ttk.Button(row, text="Highlight clips folder…", command=self.stream_clips).pack(side="left")
         ttk.Button(row, text="Edit texts and messages…", command=self.stream_texts).pack(side="left", padx=6)
-        self.lbl_clips = ttk.Label(right, style="Muted.TLabel", wraplength=440,
+        self.lbl_clips = ttk.Label(bot_box, style="CardMuted.TLabel", wraplength=360,
                                    text=self._clips_text(s["clips"]))
-        self.lbl_clips.pack(anchor="w", pady=(2, 0))
+        self.lbl_clips.pack(anchor="w", pady=(6, 0))
 
-        ttk.Separator(right).pack(fill="x", pady=10)
-        ttk.Label(right, text="Test an alert (only on your overlay)", style="Muted.TLabel").pack(anchor="w")
-        row = ttk.Frame(right)
-        row.pack(fill="x", pady=(4, 0))
-        for label, kind in (("🔔 Sub", "sub"), ("💸 Super Chat", "superchat"), ("👑 Member", "member"),
-                            ("👍 Likes", "like"), ("💬 Chat", "chat")):
-            ttk.Button(row, text=label, command=lambda k=kind: self.kit.fake(k)).pack(
-                side="left", fill="x", expand=True, padx=(0, 4))
-        row = ttk.Frame(right)
-        row.pack(fill="x", pady=(8, 0))
+        test_card, test_box = _make_card(right, title="Test & overlays",
+                                         subtitle="Trigger a sample alert on your local overlay only.",
+                                         padding=14, wraplength=360)
+        test_card.pack(fill="x", pady=(12, 0))
+        alerts_grid = ttk.Frame(test_box, style="Card.TFrame")
+        alerts_grid.pack(fill="x")
+        for idx, (label, kind) in enumerate((("🔔 Sub", "sub"), ("💸 Super Chat", "superchat"),
+                                             ("👑 Member", "member"), ("👍 Likes", "like"), ("💬 Chat", "chat"))):
+            r, c = divmod(idx, 3)
+            alerts_grid.columnconfigure(c, weight=1)
+            ttk.Button(alerts_grid, text=label, command=lambda k=kind: self.kit.fake(k)).grid(
+                row=r, column=c, sticky="ew", padx=(0 if c == 0 else 4, 0), pady=(0 if r == 0 else 6, 0))
+        row = ttk.Frame(test_box, style="Card.TFrame")
+        row.pack(fill="x", pady=(10, 0))
         ttk.Button(row, text="Open control panel", command=lambda: webbrowser.open(self.kit.url("control.html"))).pack(
             side="left")
-        ttk.Button(row, text="Preview overlays", command=lambda: webbrowser.open(self.kit.url("screen.html?mode=starting"))).pack(
-            side="left", padx=6)
+        ttk.Button(row, text="Preview overlays",
+                   command=lambda: webbrowser.open(self.kit.url("screen.html?mode=starting"))).pack(side="left", padx=6)
         ttk.Button(row, text="Copy overlay links", command=self.stream_copy_links).pack(side="left")
         self._render_bot_label()
-        return tab
+        return sf
 
     @staticmethod
     def _int(var, default):
@@ -1602,12 +2013,12 @@ class LagLockApp:
         elif not yt.signed_in():
             text, color = "Step 2: sign in to YouTube.", WARN
         elif not self.kit.bot_running():
-            text, color = "Signed in. Alerts are off.", "#6b7280"
+            text, color = "Signed in. Alerts are off.", MUTED
         elif st["live"]:
             text, color = (f"● Watching {st['channel']} live · {st['viewers']} watching · {st['likes']} likes · "
                            f"API {st['quota_used']}/10000"), OK
         else:
-            text, color = f"Waiting for {st['channel'] or 'your channel'} to go live…", ACCENT
+            text, color = f"Waiting for {st['channel'] or 'your channel'} to go live…", ACCENT_TEXT
         if st.get("error"):
             text += "\n" + st["error"]
             color = BAD if not st["live"] else color
@@ -1847,49 +2258,57 @@ class LagLockApp:
 
 
     def _build_apps(self, parent):
-        tab = ttk.Frame(parent, padding=12)
-        tab.rowconfigure(1, weight=1)
+        tab = ttk.Frame(parent, padding=16)
+        tab.rowconfigure(0, weight=1)
         tab.columnconfigure(0, weight=1)
 
-        top = ttk.Frame(tab)
-        top.grid(row=0, column=0, sticky="ew")
-        ttk.Label(top, text="Apps using the internet", style="Title.TLabel").pack(side="left")
+        card, inner = _make_card(tab, padding=14)
+        card.grid(row=0, column=0, sticky="nsew")
+        inner.rowconfigure(1, weight=1)
+        inner.columnconfigure(0, weight=1)
+
+        top = ttk.Frame(inner, style="Card.TFrame")
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ttk.Label(top, text="Apps using the internet", style="CardTitle.TLabel").pack(side="left")
+        self.lbl_apps_count = ttk.Label(top, text="", style="CardMuted.TLabel")
+        self.lbl_apps_count.pack(side="left", padx=(10, 0), pady=(2, 0))
         self.filter_var = tk.StringVar()
         self.filter_var.trace_add("write", lambda *a: self.render_apps())
         ttk.Entry(top, textvariable=self.filter_var, width=26).pack(side="right")
-        ttk.Label(top, text="Search ", style="Muted.TLabel").pack(side="right")
+        ttk.Label(top, text="Search  ", style="CardMuted.TLabel").pack(side="right")
 
-        frame = ttk.Frame(tab)
-        frame.grid(row=1, column=0, sticky="nsew", pady=6)
+        frame = ttk.Frame(inner, style="Card.TFrame")
+        frame.grid(row=1, column=0, sticky="nsew")
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
         cols = ("status", "dlim", "ulim", "dnow", "unow", "path")
         self.tv_apps = ttk.Treeview(frame, columns=cols, selectmode="extended")
-        for col, text, width, stretch in (("#0", "App", 170, False), ("status", "Status", 90, False),
-                                          ("dlim", "↓ limit", 85, False), ("ulim", "↑ limit", 85, False),
-                                          ("dnow", "↓ now", 85, False), ("unow", "↑ now", 85, False),
-                                          ("path", "Path", 300, True)):
+        for col, text, width, stretch in (("#0", "App", 155, False), ("status", "Status", 80, False),
+                                          ("dlim", "↓ limit", 75, False), ("ulim", "↑ limit", 75, False),
+                                          ("dnow", "↓ now", 75, False), ("unow", "↑ now", 75, False),
+                                          ("path", "Path", 240, True)):
             self.tv_apps.heading(col, text=text)
             self.tv_apps.column(col, width=width, stretch=stretch)
         self.tv_apps.tag_configure("blocked", foreground=BAD)
         self.tv_apps.tag_configure("limited", foreground=WARN)
+        self.tv_apps.tag_configure("odd", background="#191f2c")
         self.tv_apps.grid(row=0, column=0, sticky="nsew")
         sb = ttk.Scrollbar(frame, orient="vertical", command=self.tv_apps.yview)
         sb.grid(row=0, column=1, sticky="ns")
         self.tv_apps.configure(yscrollcommand=sb.set)
         self.tv_apps.bind("<Double-1>", lambda e: self.set_limit())
 
-        row = ttk.Frame(tab)
-        row.grid(row=2, column=0, sticky="ew")
+        row = ttk.Frame(inner, style="Card.TFrame")
+        row.grid(row=2, column=0, sticky="ew", pady=(10, 0))
         ttk.Button(row, text="⛔ Block", command=self.block_selected).pack(side="left")
         ttk.Button(row, text="✅ Unblock", command=self.unblock_selected).pack(side="left", padx=6)
-        ttk.Button(row, text="⏱ Set speed limit…", command=self.set_limit).pack(side="left")
+        ttk.Button(row, text="⏱ Set speed limit…", style="Accent.TButton", command=self.set_limit).pack(side="left")
         ttk.Button(row, text="Clear limit", command=self.clear_limit).pack(side="left", padx=6)
         ttk.Button(row, text="Add program…", command=self.add_program).pack(side="right")
-        ttk.Label(tab, style="Muted.TLabel",
+        ttk.Label(inner, style="CardMuted.TLabel",
                   text="Blocks are Windows Firewall rules and stay on after LagLock closes. "
                        "Speed limits work while LagLock is open. Double-click an app to set its limit.").grid(
-            row=3, column=0, sticky="w", pady=(6, 0))
+            row=3, column=0, sticky="w", pady=(8, 0))
         return tab
 
     def _scan_net_apps(self):
@@ -1923,16 +2342,19 @@ class LagLockApp:
         for iid in self.tv_apps.get_children():
             if iid not in wanted_ids:
                 self.tv_apps.delete(iid)
+        n_blocked = n_limited = 0
         for index, (path, name) in enumerate(wanted):
             lim = limits.get(name.lower(), {})
             is_blocked = os.path.normcase(path) in blocked
             down_now, up_now = rates.get(name.lower(), (0, 0))
             if is_blocked:
                 status, tag = "Blocked", ("blocked",)
+                n_blocked += 1
             elif lim.get("down") or lim.get("up"):
                 status, tag = "Limited", ("limited",)
+                n_limited += 1
             else:
-                status, tag = "Allowed", ()
+                status, tag = "Allowed", ("odd",) if index % 2 == 1 else ()
             values = (status, fmt_limit(lim.get("down")), fmt_limit(lim.get("up")),
                       fmt_rate(down_now), fmt_rate(up_now), path if os.path.isabs(path) else "(not running)")
             if self.tv_apps.exists(path):
@@ -1941,6 +2363,9 @@ class LagLockApp:
                     self.tv_apps.move(path, "", index)
             else:
                 self.tv_apps.insert("", index, iid=path, text=name, tags=tag, values=values)
+        if hasattr(self, "lbl_apps_count"):
+            self.lbl_apps_count.configure(
+                text=f"{len(wanted)} shown · {n_blocked} blocked · {n_limited} limited")
 
     def _selected_apps(self):
         return [(iid, self.tv_apps.item(iid, "text")) for iid in self.tv_apps.selection()]
@@ -2022,55 +2447,72 @@ class LagLockApp:
     # ----------------------------------------------------- settings tab
 
     def _build_settings(self, parent):
-        tab = ttk.Frame(parent, padding=16)
-        ttk.Label(tab, text="Always allowed in gaming modes", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(tab, style="Muted.TLabel",
-                  text="Programs that keep internet in both Squad and Focus mode (for example a "
-                       "voice app or a stream tool). The whole app is allowed, also after it updates "
-                       "to a new version folder.").pack(anchor="w")
-        frame = ttk.Frame(tab)
-        frame.pack(fill="x", pady=6)
-        self.lb_allow = tk.Listbox(frame, height=8, activestyle="none", selectmode="extended")
-        self.lb_allow.pack(side="left", fill="x", expand=True)
-        btns = ttk.Frame(frame)
-        btns.pack(side="left", padx=8, anchor="n")
-        ttk.Button(btns, text="Add…", command=self.add_always).pack(fill="x")
-        ttk.Button(btns, text="From running…", command=self.add_always_running).pack(fill="x", pady=(4, 0))
-        ttk.Button(btns, text="Remove", command=self.remove_always).pack(fill="x", pady=4)
+        sf = ScrollableFrame(parent, bg=BG)
+        tab = sf.inner
+        tab.configure(padding=16)
+
+        allow_card, allow_box = _make_card(
+            tab, title="Always allowed in gaming modes",
+            subtitle="Programs that keep internet in both Squad and Focus mode (for example a voice app or a "
+                     "stream tool). The whole app is allowed, also after it updates to a new version folder.",
+            padding=14,
+        )
+        allow_card.pack(fill="x")
+        frame = ttk.Frame(allow_box, style="Card.TFrame")
+        frame.pack(fill="x")
+        lb_wrap = ttk.Frame(frame, style="Card.TFrame")
+        lb_wrap.pack(side="left", fill="both", expand=True)
+        self.lb_allow = tk.Listbox(lb_wrap, height=8, activestyle="none", selectmode="extended")
+        _style_listbox(self.lb_allow)
+        lb_sb = ttk.Scrollbar(lb_wrap, orient="vertical", command=self.lb_allow.yview)
+        self.lb_allow.configure(yscrollcommand=lb_sb.set)
+        self.lb_allow.pack(side="left", fill="both", expand=True)
+        lb_sb.pack(side="left", fill="y")
+        btns = ttk.Frame(frame, style="Card.TFrame")
+        btns.pack(side="left", padx=(10, 0), anchor="n")
+        ttk.Button(btns, text="Add…", style="Accent.TButton", command=self.add_always).pack(fill="x")
+        ttk.Button(btns, text="From running…", command=self.add_always_running).pack(fill="x", pady=(6, 0))
+        ttk.Button(btns, text="Remove", command=self.remove_always).pack(fill="x", pady=6)
         ttk.Button(btns, text="Bulk edit…", command=self.bulk_edit_always).pack(fill="x")
         self._render_always()
 
-        ttk.Separator(tab).pack(fill="x", pady=14)
-        ttk.Label(tab, text="Automatic", style="Title.TLabel").pack(anchor="w")
+        auto_card, auto_box = _make_card(tab, title="Automatic", padding=14)
+        auto_card.pack(fill="x", pady=(12, 0))
         self.auto_game_var = tk.BooleanVar(value=self.cfg["auto_game"])
-        ttk.Checkbutton(tab, text="When a game starts, turn on its last gaming mode, Boost and tunnel; "
-                                  "turn them all off when the game closes",
+        ttk.Checkbutton(auto_box, style="Card.TCheckbutton",
+                        text="When a game starts, turn on its last gaming mode, Boost and tunnel; "
+                             "turn them all off when the game closes",
                         variable=self.auto_game_var,
-                        command=lambda: self._set_flag("auto_game", self.auto_game_var)).pack(anchor="w", pady=(4, 0))
+                        command=lambda: self._set_flag("auto_game", self.auto_game_var)).pack(anchor="w")
         self.close_tray_var = tk.BooleanVar(value=self.cfg["close_to_tray"])
-        ttk.Checkbutton(tab, text="Closing the window keeps LagLock running in the tray (next to the clock)",
+        ttk.Checkbutton(auto_box, style="Card.TCheckbutton",
+                        text="Closing the window keeps LagLock running in the tray (next to the clock)",
                         variable=self.close_tray_var,
-                        command=lambda: self._set_flag("close_to_tray", self.close_tray_var)).pack(anchor="w", pady=4)
+                        command=lambda: self._set_flag("close_to_tray", self.close_tray_var)).pack(
+            anchor="w", pady=(6, 0))
 
-        ttk.Separator(tab).pack(fill="x", pady=14)
-        ttk.Label(tab, text="Updates", style="Title.TLabel").pack(anchor="w")
+        upd_card, upd_box = _make_card(tab, title="Updates", padding=14)
+        upd_card.pack(fill="x", pady=(12, 0))
         self.auto_update_var = tk.BooleanVar(value=self.cfg["auto_update"])
-        ttk.Checkbutton(tab, text="Update LagLock automatically (checks GitHub when it starts and every 6 hours)",
-                        variable=self.auto_update_var, command=self._toggle_auto_update).pack(anchor="w", pady=4)
+        ttk.Checkbutton(upd_box, style="Card.TCheckbutton",
+                        text="Update LagLock automatically (checks GitHub when it starts and every 6 hours)",
+                        variable=self.auto_update_var, command=self._toggle_auto_update).pack(anchor="w")
 
-        ttk.Separator(tab).pack(fill="x", pady=14)
-        ttk.Label(tab, text="Clean up", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(tab, style="Muted.TLabel",
-                  text="Removes every rule LagLock made and lets all apps use the internet again.").pack(anchor="w")
-        row = ttk.Frame(tab)
-        row.pack(anchor="w", pady=6)
+        clean_card, clean_box = _make_card(
+            tab, title="Clean up",
+            subtitle="Removes every rule LagLock made and lets all apps use the internet again.",
+            padding=14,
+        )
+        clean_card.pack(fill="x", pady=(12, 0))
+        row = ttk.Frame(clean_box, style="Card.TFrame")
+        row.pack(anchor="w")
         ttk.Button(row, text="Remove all LagLock rules", command=self.remove_everything).pack(side="left")
         ttk.Button(row, text="Open settings folder",
                    command=lambda: (os.makedirs(CONFIG_DIR, exist_ok=True), os.startfile(CONFIG_DIR))).pack(
             side="left", padx=6)
         ttk.Button(row, text="Open Windows Firewall rules",
                    command=lambda: subprocess.Popen(["mmc", "wf.msc"], shell=True)).pack(side="left")
-        return tab
+        return sf
 
     def _set_flag(self, key, var):
         self.cfg[key] = bool(var.get())
@@ -2135,39 +2577,47 @@ class LagLockApp:
     # -------------------------------------------------------- about tab
 
     def _build_about(self, parent):
-        tab = ttk.Frame(parent, padding=24)
-        top = ttk.Frame(tab)
+        tab = ttk.Frame(parent, padding=20)
+        hero_card, hero = _make_card(tab, padding=24)
+        hero_card.pack(fill="x")
+
+        top = ttk.Frame(hero, style="Card.TFrame")
         top.pack(anchor="w")
         try:
             self._logo = tk.PhotoImage(file=asset("laglock-256.png")).subsample(3, 3)
-            ttk.Label(top, image=self._logo).pack(side="left", padx=(0, 18))
+            tk.Label(top, image=self._logo, bg=SURFACE, bd=0).pack(side="left", padx=(0, 20))
         except tk.TclError:
             pass
-        text = ttk.Frame(top)
+        text = ttk.Frame(top, style="Card.TFrame")
         text.pack(side="left")
-        ttk.Label(text, text=APP_NAME, style="Brand.TLabel").pack(anchor="w")
-        ttk.Label(text, text=f"Version {__version__}", style="Muted.TLabel").pack(anchor="w")
-        ttk.Label(text, text=f"Created by {AUTHOR}", style="Title.TLabel").pack(anchor="w", pady=(6, 0))
-
-        ttk.Label(tab, wraplength=640, justify="left", text=(
+        title_row = ttk.Frame(text, style="Card.TFrame")
+        title_row.pack(anchor="w")
+        ttk.Label(title_row, text=APP_NAME, style="AboutBrand.TLabel").pack(side="left")
+        tk.Label(title_row, text=f"v{__version__}", bg=ACCENT_SOFT, fg=ACCENT_TEXT,
+                 font=("Segoe UI Semibold", 9), padx=8, pady=2).pack(side="left", padx=(10, 0))
+        ttk.Label(text, text=f"Created by {AUTHOR}", style="CardTitle.TLabel").pack(anchor="w", pady=(6, 0))
+        ttk.Label(text, wraplength=540, justify="left", style="CardMuted.TLabel", text=(
             "Free, open-source internet control for Windows gamers: block apps, limit their speed and "
-            "keep everything except your game offline while you play.")).pack(anchor="w", pady=(18, 8))
-        ttk.Label(tab, wraplength=640, justify="left", style="Muted.TLabel", text=(
-            "Licensed under the Apache License 2.0. If you use, fork or redistribute LagLock, keep the "
-            f"NOTICE file and credit the author: \"Based on LagLock by {AUTHOR}\".")).pack(anchor="w")
+            "keep everything except your game offline while you play.")).pack(anchor="w", pady=(6, 0))
 
-        row = ttk.Frame(tab)
-        row.pack(anchor="w", pady=16)
+        row = ttk.Frame(hero, style="Card.TFrame")
+        row.pack(anchor="w", pady=(18, 0))
         ttk.Button(row, text="⭐ Star on GitHub", style="Accent.TButton",
                    command=lambda: webbrowser.open(REPO_URL)).pack(side="left")
         ttk.Button(row, text="Report a problem",
-                   command=lambda: webbrowser.open(REPO_URL + "/issues/new/choose")).pack(side="left", padx=6)
+                   command=lambda: webbrowser.open(REPO_URL + "/issues/new/choose")).pack(side="left", padx=8)
         ttk.Button(row, text="Check for updates", command=self.check_updates).pack(side="left")
         if updater.FROZEN and not updater.is_installed():
-            ttk.Button(row, text="Install on this PC", command=self.install_app).pack(side="left", padx=6)
+            ttk.Button(row, text="Install on this PC", command=self.install_app).pack(side="left", padx=8)
         elif updater.is_installed():
-            ttk.Label(row, text=f"Installed in {updater.INSTALL_DIR}", style="Muted.TLabel").pack(
-                side="left", padx=10)
+            ttk.Label(row, text=f"Installed in {updater.INSTALL_DIR}", style="CardMuted.TLabel").pack(
+                side="left", padx=12)
+
+        lic_card, lic = _make_card(tab, title="License & attribution", padding=16)
+        lic_card.pack(fill="x", pady=(12, 0))
+        ttk.Label(lic, wraplength=680, justify="left", style="CardMuted.TLabel", text=(
+            "Licensed under the Apache License 2.0. If you use, fork or redistribute LagLock, keep the "
+            f"NOTICE file and credit the author: \"Based on LagLock by {AUTHOR}\".")).pack(anchor="w")
         return tab
 
     # ------------------------------------------------- install / update
@@ -2341,14 +2791,15 @@ class LagLockApp:
         g = self.cfg["gaming"]
         if g["active"]:
             self.lbl_gaming.configure(text=f"● {MODE_LABELS[g['mode']].split(' (')[0]}: {g['game']}",
-                                      foreground=ACCENT)
+                                      foreground=ACCENT_TEXT)
             self.lbl_mode_detail.configure(
-                text=f"Active: {MODE_LABELS[g['mode']]} for {g['game']}.\nPress Back to normal when you are done.")
+                text=f"Active: {MODE_LABELS[g['mode']]} for {g['game']}.\nPress Back to normal when you are done.",
+                foreground=ACCENT_TEXT)
         else:
             self.lbl_gaming.configure(text="● Normal", foreground=OK)
-            self.lbl_mode_detail.configure(text="No gaming mode active.")
+            self.lbl_mode_detail.configure(text="No gaming mode active.", foreground=MUTED)
         if self.cfg["boost"]["active"]:
-            self.lbl_gaming.configure(text=self.lbl_gaming.cget("text") + "  ⚡ Boost", foreground=ACCENT)
+            self.lbl_gaming.configure(text=self.lbl_gaming.cget("text") + "  ⚡ Boost", foreground=ACCENT_TEXT)
         if self.tray:
             self.tray.set_tooltip(f"{APP_NAME}: " + self.lbl_gaming.cget("text").lstrip("● "))
         if not HAVE_WINDIVERT:
