@@ -43,6 +43,8 @@ DEFAULTS = {
     "close_to_tray": True,
     # the "still running in the tray" tip was shown
     "tray_tip_shown": False,
+    # global hotkeys (Ctrl+Alt+Shift+G for gaming mode, Ctrl+Alt+Shift+B for Boost)
+    "hotkeys": True,
     # Stream tab: streaming apps allowed in gaming modes, OBS, YouTube alerts (see stream.DEFAULTS)
     "stream": {},
 }

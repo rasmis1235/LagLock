@@ -37,12 +37,12 @@ Windows updates, OneDrive, browsers and launchers download in the background whi
 | | |
 |---|---|
 | ⛔ **Block apps** | Cut any program off the internet. Blocks are Windows Firewall rules, so they keep working after LagLock closes. |
-| ⏱ **Speed limits** | Set a download and upload cap per app, for example Steam at 2 MB/s while you play. |
-| 🎧 **Squad mode** | Only your game, its launcher, its anti-cheat, **Discord** and **your browsers** can use the internet. |
+| ⏱ **Speed limits** | Set a download and upload cap per app (or toggle the one-click **⚡ Limit updaters & browsers** preset), and see active connection counts (`Conns`) per app. |
+| 🎧 **Squad mode** | Only your game, its launcher, its anti-cheat, **Discord / TeamSpeak / Mumble** and **your browsers** can use the internet. |
 | 🎯 **Focus mode** | Only your game, its launcher and its anti-cheat. Nothing else gets online. |
-| 🔗 **Game tunnel** | Route your game through **your own WireGuard server** close to the game's servers, for a shorter, steadier path than your internet provider's. Add your server's IP and keys, or import a `.conf`. |
-| 📡 **Stream mode** | Stream while you play without lag: **OBS, Streamlabs, XSplit and Twitch Studio stay online** in gaming modes. LagLock can set up OBS for you (animated Starting Soon / Live Game / BRB / Ending scenes), switches scenes when your game starts and closes, and runs **free YouTube alerts**: new subscribers, Super Chats with name, amount and message, members and like goals pop up on stream, and a chat bot thanks people. |
-| 🔍 **Finds your games** | Scans Steam (all libraries), Epic, Riot and `X:\Games` folders. Any other game can be added by hand. |
+| 🔗 **Game tunnel** | Route your game (or **only your game's server IPs** via split tunnelling) through **your own WireGuard server** close to the game's servers, with live ping & jitter monitoring. |
+| 📡 **Stream mode** | Stream while you play without lag: **OBS, Streamlabs, XSplit and Twitch Studio stay online** in gaming modes. LagLock guides your setup, sets up OBS (animated Starting Soon / Live Game / BRB / Ending + vertical Shorts scenes), switches scenes when your game starts and closes, and runs **free YouTube alerts**: new subscribers, Super Chats with name, amount and message, members and like goals pop up on stream, and a chat bot thanks people. |
+| 🔍 **Finds your games** | Scans Steam (all libraries), Epic, Riot, Xbox / Game Pass, Battle.net, EA App, Ubisoft Connect, GOG Galaxy and `X:\Games` folders. Any other game can be added by hand. |
 | 🛡 **Safe to undo** | One click on *Back to normal* restores everything. If your PC crashes in a gaming mode, LagLock offers to undo it on the next start. |
 | 🪶 **Light** | Your game's traffic never passes through LagLock, so it adds **no delay** to your game. |
 
@@ -66,16 +66,16 @@ Windows asks for administrator rights when it starts: LagLock needs them to chan
 3. Click **⛔ Block**. Click **✅ Unblock** to undo.
 
 ### Limit an app's speed
-1. In the **Apps** tab, double-click an app (or select it and click **⏱ Set speed limit…**).
+1. In the **Apps** tab, double-click an app (or select it and click **⏱ Set speed limit…**), or click **⚡ Limit updaters & browsers** to cap active launchers, sync apps and browsers at 512 KB/s down / 256 KB/s up.
 2. Enter the download and upload limits in KB/s, or use *Quick pick*. `0` means no limit.
-3. The **↓ now / ↑ now** columns show the app's current speed.
+3. The **Conns** and **↓ now / ↑ now** columns show active connections and current speed.
 
 Speed limits are active while LagLock is open.
 
 ### Gaming modes
 1. Open the **Gaming mode** tab and pick your game.
 2. Click **🎧 Squad mode** (game + Discord + browsers) or **🎯 Focus mode** (game only).
-3. When you are done, click **⏹ Back to normal**.
+3. When you are done, click **⏹ Back to normal**. Or use global hotkeys (`Ctrl+Alt+Shift+G` for gaming mode, `Ctrl+Alt+Shift+B` for Boost) and enable **Start minimized in the tray when Windows signs in** under **Settings**.
 
 Need one more program online while gaming, such as OBS or a voice app? Add it under **Settings → Always allowed in gaming modes**: **Add…** to browse for an exe, **From running…** to pick programs that are open right now (ones using the internet are marked ●), or **Bulk edit…** to paste a whole list of paths, one per line.
 
@@ -155,7 +155,8 @@ You need your own server, which is often free: a free-tier or always-free cloud 
 1. Open the **Game tunnel** tab and click **Add your server…**.
 2. **Already have a WireGuard server?** Fill in its IP (IPv4 or IPv6) and port, the server's public key and your tunnel address. LagLock makes your key pair; put **Your public key** on the server. Or click **Import .conf…** to use a config file from your server or provider.
 3. **No server yet?** Fill in a name, click **Server setup script…**, run that script on a fresh Ubuntu VM (`sudo bash laglock-server.sh`) and open UDP port 51820 in your cloud firewall. Paste the server public key and IP it prints back into LagLock.
-4. Click **Save**, pick the tunnel and click **🔗 Connect**. **Test ping** checks the route through the tunnel. **⛓ Disconnect** goes back to your normal internet.
+4. Click **Save**, pick the tunnel and click **🔗 Connect**. **Test ping** (and **Live monitor**) checks ping and jitter through the tunnel. **⛓ Disconnect** goes back to your normal internet.
+5. **Split tunnelling (Game only, optional):** In **Add your server…** / **Edit…**, use **Use AWS ranges** (for example `ap-south-1` for Valorant Mumbai) or **Learn from running game** to route only your game's server subnets through the tunnel while keeping Discord, OBS and downloads on your normal connection. LagLock automatically excludes your tunnel server's own IP so the tunnel never routes into itself.
 
 Tips:
 - Your mobile provider gives you **native IPv6**? Try the server's IPv6 address as the server IP. It can skip your provider's IPv4 translation (464XLAT/CGNAT) and save a few more ms.

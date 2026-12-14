@@ -69,6 +69,7 @@ def main(argv=None):
         cfg["gaming"] = {"active": False, "mode": None, "game": None, "previous": {}}
         cfg.save()
         updater.uninstall()
+        updater.set_startup(False)
         say("LagLock was uninstalled.")
         return 0
 
@@ -102,7 +103,7 @@ def main(argv=None):
         # user said no to the UAC prompt: open anyway in read-only mode
 
     from .app import run
-    run(admin)
+    run(admin, start_hidden=("--tray" in args))
     return 0
 
 

@@ -14,11 +14,14 @@ config.json under "tunnels".
 
 import base64
 import ipaddress
+import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import time
+import urllib.request
 
 from .config import CONFIG_DIR
 
@@ -452,9 +455,110 @@ def ping(target, count=10, timeout_ms=1000):
             if m:
                 times.append(int(m.group(1)))
     if not times:
-        return {"sent": count, "lost": count, "min": None, "avg": None, "max": None, "times": []}
+        return {"sent": count, "lost": count, "min": None, "avg": None, "max": None, "jitter": None, "times": []}
+    jitter = round(sum(abs(b - a) for a, b in zip(times, times[1:])) / (len(times) - 1), 1) if len(times) > 1 else 0.0
     return {"sent": count, "lost": count - len(times), "min": min(times),
-            "avg": round(sum(times) / len(times), 1), "max": max(times), "times": times}
+            "avg": round(sum(times) / len(times), 1), "max": max(times), "jitter": jitter, "times": times}
+
+
+# --------------------------------------------------------- split tunnelling
+
+AWS_IP_RANGES_URL = "https://ip-ranges.amazonaws.com/ip-ranges.json"
+AWS_GAME_REGIONS = [
+    ("AWS Mumbai (ap-south-1 — Valorant / Riot India)", "ap-south-1"),
+    ("AWS Singapore (ap-southeast-1)", "ap-southeast-1"),
+    ("AWS Tokyo (ap-northeast-1)", "ap-northeast-1"),
+    ("AWS Frankfurt (eu-central-1)", "eu-central-1"),
+    ("AWS Virginia (us-east-1)", "us-east-1"),
+    ("AWS Oregon (us-west-2)", "us-west-2"),
+]
+
+
+def _resolve_ipv4(host):
+    host = (host or "").strip().strip("[]")
+    if not host:
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip if ip.version == 4 else None
+    except ValueError:
+        pass
+    try:
+        info = socket.getaddrinfo(host, None, socket.AF_INET)
+        if info:
+            return ipaddress.ip_address(info[0][4][0])
+    except OSError:
+        pass
+    return None
+
+
+def exclude_endpoint(cidrs, endpoint_host):
+    """Return sorted, collapsed IPv4 CIDRs with `endpoint_host` excluded so the tunnel never loops."""
+    nets = []
+    for c in cidrs:
+        try:
+            n = ipaddress.ip_network(c.strip(), strict=False)
+        except ValueError:
+            continue
+        if n.version == 4:
+            nets.append(n)
+    ep = _resolve_ipv4(endpoint_host)
+    if ep is not None:
+        ep_net = ipaddress.ip_network(f"{ep}/32")
+        out = []
+        for n in nets:
+            if ep in n:
+                out.extend(n.address_exclude(ep_net))
+            else:
+                out.append(n)
+        nets = out
+    return [str(n) for n in ipaddress.collapse_addresses(nets)]
+
+
+def fetch_aws_region_cidrs(region, endpoint_host="", timeout=15):
+    """Fetch EC2 IPv4 ranges for an AWS region, excluding the tunnel endpoint itself."""
+    req = urllib.request.Request(AWS_IP_RANGES_URL, headers={"User-Agent": "LagLock"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.load(r)
+    raw = [p["ip_prefix"] for p in data.get("prefixes", [])
+           if p.get("region") == region and p.get("service") == "EC2" and p.get("ip_prefix")]
+    if not raw:
+        raise TunnelError(f"No AWS EC2 IPv4 ranges found for region '{region}'.")
+    return ", ".join(exclude_endpoint(raw, endpoint_host))
+
+
+def learn_game_cidrs(game_folders, endpoint_host="", running_ips=None):
+    """Collect /24 IPv4 subnets for global IPs a running game connects to, excluding `endpoint_host`."""
+    ips = list(running_ips) if running_ips is not None else []
+    if running_ips is None:
+        try:
+            import psutil
+        except ImportError:
+            raise TunnelError("psutil is required to inspect running game connections.")
+        prefixes = [os.path.normcase(os.path.normpath(f)) + os.sep for f in game_folders if f]
+        game_pids = set()
+        for p in psutil.process_iter(["pid", "exe"]):
+            try:
+                exe = p.info.get("exe")
+                if exe and (not prefixes or any(
+                        os.path.normcase(os.path.normpath(exe)).startswith(pre) for pre in prefixes)):
+                    game_pids.add(p.info["pid"])
+            except (psutil.Error, OSError):
+                pass
+        for c in psutil.net_connections(kind="inet"):
+            if c.pid in game_pids and c.raddr:
+                ips.append(c.raddr.ip)
+    nets = []
+    for raw in ips:
+        try:
+            ip = ipaddress.ip_address(raw)
+        except ValueError:
+            continue
+        if ip.version == 4 and ip.is_global:
+            nets.append(f"{ip}/24")
+    if not nets:
+        return ""
+    return ", ".join(exclude_endpoint(nets, endpoint_host))
 
 
 # --------------------------------------------------------- server script

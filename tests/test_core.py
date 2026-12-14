@@ -152,6 +152,17 @@ class GamesTest(TempDirTest):
                                 hidden=["my test game"])
         self.assertNotIn("My Test Game", [g["name"] for g in result])
 
+    def test_xbox_ea_and_voice_scanners(self):
+        self.touch("XboxGames", "Halo Infinite", "Content", "HaloInfinite.exe")
+        self.touch("XboxGames", ".GamingRoot")
+        xbox = games.scan_xbox(drives=[self.tmp])
+        self.assertEqual([(g["name"], g["source"]) for g in xbox], [("Halo Infinite", "Xbox")])
+        self.touch("EA Games", "Apex Legends", "r5apex.exe")
+        ea = games.scan_ea(drives=[self.tmp])
+        self.assertIn(("Apex Legends", "EA"), [(g["name"], g["source"]) for g in ea])
+        ts = self.touch("TeamSpeak 3 Client", "ts3client_win64.exe")
+        self.assertIn(os.path.normpath(ts), games.voice_paths(extra_dirs=[os.path.dirname(ts)]))
+
 
 class ShaperTest(unittest.TestCase):
     def test_filter_text(self):
@@ -244,6 +255,12 @@ class UpdaterTest(TempDirTest):
         self.assertFalse(updater.is_winget_managed(
             r"C:\Users\u\AppData\Local\Programs\LagLock\LagLock.exe"))
         self.assertFalse(updater.is_winget_managed(""))
+
+    def test_startup_command(self):
+        self.assertEqual(updater.startup_command(r"C:\Apps\LagLock.exe", frozen=True),
+                         r'"C:\Apps\LagLock.exe" --tray')
+        cmd = updater.startup_command(r"C:\Python\python.exe", frozen=False)
+        self.assertIn("-m laglock --tray", cmd)
 
 
 class BoostTest(unittest.TestCase):
@@ -355,6 +372,35 @@ class TunnelTest(unittest.TestCase):
         self.assertNotIn(priv, script)
         self.assertIn("AllowedIPs = 10.66.0.2/32", script)
         self.assertIn("--dport 51820", script)
+
+    def test_split_tunnel_excludes_endpoint_and_learns(self):
+        import ipaddress
+        from unittest.mock import MagicMock, patch
+        res = tunnel.exclude_endpoint(["13.232.0.0/14", "52.66.0.0/16"], "13.235.49.81")
+        ep = ipaddress.ip_address("13.235.49.81")
+        self.assertTrue(any(ep not in ipaddress.ip_network(c) for c in res))
+        for c in res:
+            self.assertNotIn(ep, ipaddress.ip_network(c))
+        self.assertIn("52.66.0.0/16", res)
+
+        learned = tunnel.learn_game_cidrs(
+            [], endpoint_host="15.206.10.20",
+            running_ips=["127.0.0.1", "192.168.1.5", "15.206.10.99", "99.83.200.42"],
+        )
+        self.assertIn("99.83.200.0/24", learned)
+        self.assertNotIn("127.0.0.", learned)
+        self.assertNotIn("192.168.", learned)
+        self.assertNotIn(ipaddress.ip_address("15.206.10.20"),
+                         [ipaddress.ip_network(c) for c in tunnel.split_list(learned)][0])
+
+        fake_json = b'{"prefixes":[{"ip_prefix":"13.232.0.0/15","region":"ap-south-1","service":"EC2"},{"ip_prefix":"1.1.1.0/24","region":"us-east-1","service":"EC2"}]}'
+        resp = MagicMock()
+        resp.read.return_value = fake_json
+        resp.__enter__.return_value = resp
+        with patch("urllib.request.urlopen", return_value=resp):
+            aws = tunnel.fetch_aws_region_cidrs("ap-south-1", endpoint_host="13.233.1.5")
+        for c in tunnel.split_list(aws):
+            self.assertNotIn(ipaddress.ip_address("13.233.1.5"), ipaddress.ip_network(c))
 
 
 if __name__ == "__main__":
@@ -504,3 +550,73 @@ class MainBroadcastTest(unittest.TestCase):
         yt, calls = self._yt([{"id": "S1", "cdn": {"ingestionInfo": {"streamName": "abc"}}}], [])
         self.assertEqual(yt.main_broadcast("abc", "t"), "NEW")
         self.assertIn(("POST", "liveBroadcasts/bind"), calls)
+
+
+class AppFlowTest(TempDirTest):
+    def test_ping_calculates_jitter(self):
+        from unittest import mock
+        sample = ("Reply from 1.1.1.1: bytes=32 time=20ms TTL=57\n"
+                  "Reply from 1.1.1.1: bytes=32 time=24ms TTL=57\n"
+                  "Reply from 1.1.1.1: bytes=32 time=22ms TTL=57\n")
+        with mock.patch.object(tunnel, "_run", return_value=(0, sample)):
+            r = tunnel.ping("1.1.1.1", count=3)
+        self.assertEqual((r["min"], r["avg"], r["max"], r["jitter"], r["lost"]), (20, 22.0, 24, 3.0, 0))
+
+    def test_auto_start_and_stop_flow_and_throttle_preset(self):
+        import tkinter as tk
+        from unittest import mock
+        from laglock import app, config
+        cfg_path = os.path.join(self.tmp, "config.json")
+        game_exe = self.touch("MyGame", "mygame.exe")
+        game_dir = os.path.dirname(game_exe)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with mock.patch.object(app, "Config", lambda: config.Config(cfg_path)), \
+                    mock.patch.object(app.LagLockApp, "_start_tray"), \
+                    mock.patch.object(app.LagLockApp, "_start_stream_kit"), \
+                    mock.patch.object(app.LagLockApp, "_startup_install_and_update"), \
+                    mock.patch.object(app.LagLockApp, "_check_leftover_gaming"), \
+                    mock.patch.object(app.LagLockApp, "refresh_games"), \
+                    mock.patch.object(app.LagLockApp, "_tick"):
+                a = app.LagLockApp(root, True)
+                a.games = [{"name": "MyGame", "source": "Custom", "folders": [game_dir], "launchers": []}]
+                a.cfg["game_profiles"]["MyGame"] = {"mode": "focus", "tunnel": ""}
+                started = []
+                stopped = []
+                a._start_gaming_for = lambda g, m, auto=False, then=None: (
+                    started.append((g["name"], m, auto)),
+                    a.cfg["gaming"].update({"active": True, "mode": m, "game": g["name"],
+                                            "auto": auto, "seen": True, "folders": g["folders"]}),
+                    then and then(),
+                )
+                a.start_boost = lambda then=None, quiet=False: (started.append("boost_on"), then and then())
+                a.stop_gaming = lambda by_hand=True, then=None: (
+                    stopped.append(("gaming_off", by_hand)),
+                    a.cfg["gaming"].update(dict(app.NO_GAMING)),
+                    then and then(),
+                )
+                a.stop_boost = lambda then=None, quiet=False: (stopped.append("boost_off"), then and then())
+
+                # Game detected -> auto start
+                a._after_watch({"running": None, "start": a.games[0], "new": [], "names": [game_exe]})
+                self.assertEqual(started, [("MyGame", "focus", True), "boost_on"])
+
+                # Game gone GAME_GONE_CHECKS times -> auto stop
+                for _ in range(app.GAME_GONE_CHECKS):
+                    a._after_watch({"running": False, "start": None, "new": [], "names": []})
+                self.assertEqual(stopped, [("gaming_off", False), "boost_off"])
+
+                # Background throttle preset toggles 512/256 on and off
+                a.net_apps = {r"C:\Apps\steam.exe": "steam.exe", r"C:\Apps\other.exe": "other.exe"}
+                a.throttle_background_apps()
+                self.assertEqual(a.cfg["limits"].get("steam.exe"), {"down": 512, "up": 256})
+                self.assertNotIn("other.exe", a.cfg["limits"])
+                a.throttle_background_apps()
+                self.assertNotIn("steam.exe", a.cfg["limits"])
+                a._quit()
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass

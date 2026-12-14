@@ -541,12 +541,13 @@ class TunnelDialog(tk.Toplevel):
         ("ping", "Ping test address (optional)", "Server's address inside the tunnel, e.g. 10.66.0.1"),
     ]
 
-    def __init__(self, parent, name="", fields=None, ping="", editing=False):
+    def __init__(self, parent, name="", fields=None, ping="", editing=False, game_folders=()):
         super().__init__(parent)
         _prepare_dialog(self, "Edit tunnel" if editing else "Add your server", parent=parent,
-                        geometry="940x640", minsize=(740, 480))
+                        geometry="940x660", minsize=(740, 480))
         self.result = None
         self.editing = editing
+        self.game_folders = list(game_folders)
         fields = dict(fields or {})
         if not editing:
             for k, v in tunnel.DEFAULTS.items():
@@ -609,6 +610,20 @@ class TunnelDialog(tk.Toplevel):
                 ttk.Button(pk, text="Copy", command=self._copy_pub).pack(side="left")
                 ttk.Label(pk, text=" goes on the server", style="CardMuted.TLabel").pack(side="left", padx=(4, 0))
                 row += 1
+            elif key == "allowed":
+                split_bar = ttk.Frame(body, style="Card.TFrame")
+                split_bar.grid(row=row, column=1, columnspan=2, sticky="w", padx=10, pady=(0, 6))
+                ttk.Button(split_bar, text="All traffic", command=lambda: self.vars["allowed"].set("0.0.0.0/0")).pack(
+                    side="left")
+                self.region_var = tk.StringVar(value=tunnel.AWS_GAME_REGIONS[0][0])
+                rcb = ttk.Combobox(split_bar, values=[r[0] for r in tunnel.AWS_GAME_REGIONS],
+                                   textvariable=self.region_var, state="readonly", width=34)
+                rcb.pack(side="left", padx=(6, 4))
+                self.btn_aws_split = ttk.Button(split_bar, text="Use AWS ranges", command=self._fill_aws_split)
+                self.btn_aws_split.pack(side="left")
+                ttk.Button(split_bar, text="Learn from running game", command=self._learn_split).pack(
+                    side="left", padx=(6, 0))
+                row += 1
         self.vars["private_key"].trace_add("write", lambda *a: self._update_pub())
         self._update_pub()
 
@@ -642,6 +657,47 @@ class TunnelDialog(tk.Toplevel):
         if tunnel.is_key(self.pub_var.get()):
             self.clipboard_clear()
             self.clipboard_append(self.pub_var.get())
+
+    def _fill_aws_split(self):
+        region = dict(tunnel.AWS_GAME_REGIONS).get(self.region_var.get(), "ap-south-1")
+        host = self.vars["host"].get().strip()
+        self.btn_aws_split.configure(state="disabled", text="Fetching…")
+
+        def worker():
+            try:
+                cidrs = tunnel.fetch_aws_region_cidrs(region, endpoint_host=host)
+                self.after(0, lambda: self._apply_split_result(cidrs, None))
+            except Exception as exc:
+                self.after(0, lambda e=str(exc): self._apply_split_result(None, e))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_split_result(self, cidrs, err):
+        if not self.winfo_exists():
+            return
+        self.btn_aws_split.configure(state="normal", text="Use AWS ranges")
+        if err:
+            messagebox.showerror(APP_NAME, err, parent=self)
+        elif cidrs:
+            self.vars["allowed"].set(cidrs)
+
+    def _learn_split(self):
+        if not self.game_folders:
+            messagebox.showinfo(APP_NAME, "Pick a game in the Gaming mode tab (or start it) first.", parent=self)
+            return
+        host = self.vars["host"].get().strip()
+        try:
+            learned = tunnel.learn_game_cidrs(self.game_folders, endpoint_host=host)
+        except tunnel.TunnelError as exc:
+            messagebox.showerror(APP_NAME, str(exc), parent=self)
+            return
+        if not learned:
+            messagebox.showinfo(APP_NAME, "No active public game IPv4 connections found right now. "
+                                           "Join a match lobby first, then click Learn again.", parent=self)
+            return
+        cur = [c for c in tunnel.split_list(self.vars["allowed"].get()) if c != "0.0.0.0/0"]
+        merged = tunnel.exclude_endpoint(cur + tunnel.split_list(learned), host)
+        self.vars["allowed"].set(", ".join(merged))
 
     def _fields(self):
         return {k: v.get().strip() for k, v in self.vars.items()}
@@ -679,7 +735,7 @@ class TunnelDialog(tk.Toplevel):
 
 
 class LagLockApp:
-    def __init__(self, root, admin):
+    def __init__(self, root, admin, start_hidden=False):
         self.root = root
         self.admin = admin
         self.cfg = Config()
@@ -687,7 +743,9 @@ class LagLockApp:
         self.shaper.set_limits(self.cfg["limits"])
         self.games = []
         self.net_apps = {}          # exe path -> exe name, programs seen using the network
+        self.net_conns = {}         # exe name (lower) -> active remote connection count
         self.manual = set()         # programs added with "Add program…"
+        self._pinging = False
         self.busy = False
         self._results = queue.Queue()
         self._allowed = set()       # normcase paths allowed by the running gaming mode
@@ -720,8 +778,11 @@ class LagLockApp:
         self._tick()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self._start_tray()
+        if start_hidden and self.tray:
+            self._hidden = True
+            root.withdraw()
         root.after(300, self._check_leftover_gaming)
-        root.after(800, self._startup_install_and_update)
+        root.after(800, lambda: self._startup_install_and_update(prompt_install=not start_hidden))
         root.after(1200, self._start_stream_kit)
 
     # -------------------------------------------------------------- look
@@ -1150,8 +1211,11 @@ class LagLockApp:
         prow = ttk.Frame(conn, style="Card.TFrame")
         prow.pack(fill="x")
         ttk.Button(prow, text="Test ping", command=self.ping_tunnel).pack(side="left")
-        self.lbl_ping = ttk.Label(prow, style="CardMuted.TLabel", wraplength=195, justify="left")
-        self.lbl_ping.pack(side="left", padx=10)
+        self.live_ping_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(prow, text="Live monitor", variable=self.live_ping_var, style="Card.TCheckbutton",
+                        command=self._toggle_live_ping).pack(side="left", padx=(8, 0))
+        self.lbl_ping = ttk.Label(conn, style="CardMuted.TLabel", wraplength=290, justify="left")
+        self.lbl_ping.pack(anchor="w", pady=(6, 0))
 
         wg_card, wg_box = _make_card(side, title="WireGuard for Windows", padding=14)
         wg_card.pack(fill="both", expand=True, pady=(12, 0))
@@ -1249,8 +1313,14 @@ class LagLockApp:
         self.render_tunnels()
         self.tv_tunnels.selection_set(name)
 
+    def _tunnel_game_folders(self):
+        sel = self.selected_game()
+        if sel and sel.get("folders"):
+            return sel["folders"]
+        return [f for g in self._game_candidates() for f in g.get("folders", [])]
+
     def add_tunnel(self):
-        dlg = TunnelDialog(self.root)
+        dlg = TunnelDialog(self.root, game_folders=self._tunnel_game_folders())
         self.root.wait_window(dlg)
         if not dlg.result:
             return
@@ -1304,7 +1374,8 @@ class LagLockApp:
                 subprocess.Popen(["notepad.exe", tunnel.conf_path(name)])
             return
         ping = self.cfg["tunnels"].get(name, {}).get("ping", "")
-        dlg = TunnelDialog(self.root, name, tunnel.fields_from_conf(conf), ping, editing=True)
+        dlg = TunnelDialog(self.root, name, tunnel.fields_from_conf(conf), ping, editing=True,
+                           game_folders=self._tunnel_game_folders())
         self.root.wait_window(dlg)
         if not dlg.result:
             return
@@ -1418,31 +1489,66 @@ class LagLockApp:
             self.set_status("Game closed: gaming mode, Boost and tunnel are off.")
         self.run_bg(work, done, "Disconnecting tunnel…")
 
-    def ping_tunnel(self):
-        name = self.selected_tunnel()
-        if not name:
-            return
+    def _tunnel_ping_target(self, name):
         target = self.cfg["tunnels"].get(name, {}).get("ping", "")
         if not target:
             try:
                 target = tunnel.default_ping_target(tunnel.parse_conf(tunnel.read_profile(name)))
             except (OSError, tunnel.TunnelError):
                 target = ""
-        if name not in self._tunnel_running:
-            self.lbl_ping.configure(text="Connect first: the test pings your server through the tunnel.",
-                                    foreground=WARN)
+        return target
+
+    def _toggle_live_ping(self):
+        if self.live_ping_var.get():
+            self._run_ping_sample(count=3)
+        else:
+            self.lbl_ping.configure(text="")
+
+    def _run_ping_sample(self, count=10):
+        if self._pinging:
             return
-        self.lbl_ping.configure(text=f"Pinging {target} 10×…", foreground=MUTED)
+        name = self.selected_tunnel()
+        if not name:
+            return
+        target = self._tunnel_ping_target(name)
+        if name not in self._tunnel_running:
+            target = "1.1.1.1" if count < 10 else ""
+            if not target:
+                self.lbl_ping.configure(text="Connect first: the test pings your server through the tunnel.",
+                                        foreground=WARN)
+                return
+        self._pinging = True
+        if count >= 10:
+            self.lbl_ping.configure(text=f"Pinging {target} {count}×…", foreground=MUTED)
+
+        def work():
+            return tunnel.ping(target, count=count)
 
         def done(r):
+            self._pinging = False
             if not r["times"]:
-                self.lbl_ping.configure(text=f"No answer from {target}. Check the ping address (Edit…) or "
-                                             "the server.", foreground=BAD)
-            else:
                 self.lbl_ping.configure(
-                    text=f"{r['avg']} ms avg (min {r['min']}, max {r['max']}), "
-                         f"{r['lost']}/{r['sent']} lost", foreground=OK if r["lost"] == 0 else WARN)
-        self.run_bg(lambda: tunnel.ping(target), done, "Testing ping…", exclusive=False)
+                    text=f"No answer from {target}. Check the ping address (Edit…) or the server.",
+                    foreground=BAD)
+            else:
+                jit = r.get("jitter")
+                jit_txt = f" · ±{jit} ms jitter" if jit is not None else ""
+                via = "tunnel" if name in self._tunnel_running else "direct"
+                self.lbl_ping.configure(
+                    text=f"{r['avg']} ms avg (min {r['min']}, max {r['max']}){jit_txt} · "
+                         f"{r['lost']}/{r['sent']} lost ({via})",
+                    foreground=OK if r["lost"] == 0 else WARN)
+
+        def work_safe():
+            try:
+                return work()
+            finally:
+                self._pinging = False
+
+        self.run_bg(work_safe, done, self.status.cget("text") if count < 10 else "Testing ping…", exclusive=False)
+
+    def ping_tunnel(self):
+        self._run_ping_sample(count=10)
 
     def install_wireguard(self, then=None):
         def done(_):
@@ -1807,10 +1913,23 @@ class LagLockApp:
         tab.columnconfigure(0, weight=1, uniform="s")
         tab.columnconfigure(1, weight=1, uniform="s")
         s = self.stream_settings()
+
+        guide_card, guide_box = _make_card(tab, padding=(14, 10))
+        guide_card.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        ttk.Label(guide_box, text="Setup checklist:", style="CardTitle.TLabel").pack(side="left", padx=(0, 14))
+        self.lbl_step_obs = ttk.Label(guide_box, text="○ 1. Connect OBS", style="CardMuted.TLabel")
+        self.lbl_step_obs.pack(side="left")
+        ttk.Label(guide_box, text="   →   ", style="CardMuted.TLabel").pack(side="left")
+        self.lbl_step_scenes = ttk.Label(guide_box, text="○ 2. Build stream scenes", style="CardMuted.TLabel")
+        self.lbl_step_scenes.pack(side="left")
+        ttk.Label(guide_box, text="   →   ", style="CardMuted.TLabel").pack(side="left")
+        self.lbl_step_yt = ttk.Label(guide_box, text="○ 3. Sign in to YouTube", style="CardMuted.TLabel")
+        self.lbl_step_yt.pack(side="left")
+
         left = ttk.Frame(tab)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        left.grid(row=1, column=0, sticky="nsew", padx=(0, 8))
         right = ttk.Frame(tab)
-        right.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        right.grid(row=1, column=1, sticky="nsew", padx=(8, 0))
 
         # 1. streaming apps keep internet
         apps_card, apps_box = _make_card(left, title="Streaming apps in gaming modes", padding=14)
@@ -1977,7 +2096,17 @@ class LagLockApp:
             return
 
         def done(st):
-            if st.get("connected"):
+            connected = bool(st.get("connected"))
+            if hasattr(self, "lbl_step_obs"):
+                self.lbl_step_obs.configure(
+                    text="✓ 1. OBS connected" if connected else "○ 1. Connect OBS",
+                    foreground=OK if connected else MUTED)
+                scenes_ok = connected and any(
+                    stream.match_scene(n, [st.get("scene", "")]) for n in stream.SCENES)
+                self.lbl_step_scenes.configure(
+                    text="✓ 2. Scenes ready" if scenes_ok else "○ 2. Build stream scenes",
+                    foreground=OK if scenes_ok else MUTED)
+            if connected:
                 live = "● LIVE " + st["time"] if st["streaming"] else "Connected, not streaming"
                 warn = "  (reconnecting…)" if st.get("reconnecting") else ""
                 self.lbl_obs.configure(text=f"{live}{warn} · scene: {st['scene']} · dropped frames {st['dropped_pct']}%",
@@ -2023,6 +2152,11 @@ class LagLockApp:
             text += "\n" + st["error"]
             color = BAD if not st["live"] else color
         self.lbl_bot.configure(text=text, foreground=color)
+        if hasattr(self, "lbl_step_yt"):
+            signed = yt.signed_in()
+            self.lbl_step_yt.configure(
+                text="✓ 3. YouTube ready" if signed else "○ 3. Sign in to YouTube",
+                foreground=OK if signed else MUTED)
 
     def obs_connect(self):
         if not stream.find_obs_exe():
@@ -2281,12 +2415,13 @@ class LagLockApp:
         frame.grid(row=1, column=0, sticky="nsew")
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
-        cols = ("status", "dlim", "ulim", "dnow", "unow", "path")
+        cols = ("status", "conns", "dlim", "ulim", "dnow", "unow", "path")
         self.tv_apps = ttk.Treeview(frame, columns=cols, selectmode="extended")
-        for col, text, width, stretch in (("#0", "App", 155, False), ("status", "Status", 80, False),
+        for col, text, width, stretch in (("#0", "App", 150, False), ("status", "Status", 75, False),
+                                          ("conns", "Conns", 56, False),
                                           ("dlim", "↓ limit", 75, False), ("ulim", "↑ limit", 75, False),
                                           ("dnow", "↓ now", 75, False), ("unow", "↑ now", 75, False),
-                                          ("path", "Path", 240, True)):
+                                          ("path", "Path", 200, True)):
             self.tv_apps.heading(col, text=text)
             self.tv_apps.column(col, width=width, stretch=stretch)
         self.tv_apps.tag_configure("blocked", foreground=BAD)
@@ -2304,6 +2439,7 @@ class LagLockApp:
         ttk.Button(row, text="✅ Unblock", command=self.unblock_selected).pack(side="left", padx=6)
         ttk.Button(row, text="⏱ Set speed limit…", style="Accent.TButton", command=self.set_limit).pack(side="left")
         ttk.Button(row, text="Clear limit", command=self.clear_limit).pack(side="left", padx=6)
+        ttk.Button(row, text="⚡ Limit updaters & browsers", command=self.throttle_background_apps).pack(side="left")
         ttk.Button(row, text="Add program…", command=self.add_program).pack(side="right")
         ttk.Label(inner, style="CardMuted.TLabel",
                   text="Blocks are Windows Firewall rules and stay on after LagLock closes. "
@@ -2311,19 +2447,50 @@ class LagLockApp:
             row=3, column=0, sticky="w", pady=(8, 0))
         return tab
 
+    BACKGROUND_THROTTLE = (
+        "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "battle.net.exe",
+        "eadesktop.exe", "upc.exe", "onedrive.exe", "googledrivefs.exe", "dropbox.exe",
+        "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe",
+    )
+
+    def throttle_background_apps(self):
+        """Toggle a 512/256 KB/s cap on active launchers, sync apps, and browsers."""
+        present = {os.path.basename(p).lower() for p in self.net_apps} & set(self.BACKGROUND_THROTTLE)
+        if not present:
+            self.set_status("No running launchers, sync apps, or browsers to limit right now.")
+            return
+        preset = {"down": 512, "up": 256}
+        already = all(self.cfg["limits"].get(n) == preset for n in present)
+        for n in present:
+            if already:
+                self.cfg["limits"].pop(n, None)
+            else:
+                self.cfg["limits"][n] = dict(preset)
+        self._apply_limits()
+        if already:
+            self.set_status(f"Cleared background limits on {len(present)} app(s).")
+        else:
+            self.set_status(f"Capped {len(present)} background app(s) to 512 KB/s down / 256 KB/s up.")
+
     def _scan_net_apps(self):
-        found = {}
+        found, conns = {}, {}
         if not psutil:
-            return found
-        pids = {c.pid for c in psutil.net_connections(kind="inet") if c.pid and c.raddr}
-        for pid in pids:
+            return found, conns
+        pid_counts = {}
+        for c in psutil.net_connections(kind="inet"):
+            if c.pid and c.raddr:
+                pid_counts[c.pid] = pid_counts.get(c.pid, 0) + 1
+        for pid, count in pid_counts.items():
             try:
                 exe = psutil.Process(pid).exe()
             except (psutil.Error, OSError):
                 continue
             if exe:
-                found[exe] = os.path.basename(exe)
-        return found
+                base = os.path.basename(exe)
+                found[exe] = base
+                key = base.lower()
+                conns[key] = conns.get(key, 0) + count
+        return found, conns
 
     def render_apps(self):
         rows = dict(self.net_apps)
@@ -2347,6 +2514,7 @@ class LagLockApp:
             lim = limits.get(name.lower(), {})
             is_blocked = os.path.normcase(path) in blocked
             down_now, up_now = rates.get(name.lower(), (0, 0))
+            conns = self.net_conns.get(name.lower(), 0)
             if is_blocked:
                 status, tag = "Blocked", ("blocked",)
                 n_blocked += 1
@@ -2355,7 +2523,8 @@ class LagLockApp:
                 n_limited += 1
             else:
                 status, tag = "Allowed", ("odd",) if index % 2 == 1 else ()
-            values = (status, fmt_limit(lim.get("down")), fmt_limit(lim.get("up")),
+            values = (status, str(conns) if conns else "-",
+                      fmt_limit(lim.get("down")), fmt_limit(lim.get("up")),
                       fmt_rate(down_now), fmt_rate(up_now), path if os.path.isabs(path) else "(not running)")
             if self.tv_apps.exists(path):
                 self.tv_apps.item(path, text=name, tags=tag, values=values)
@@ -2490,6 +2659,14 @@ class LagLockApp:
                         variable=self.close_tray_var,
                         command=lambda: self._set_flag("close_to_tray", self.close_tray_var)).pack(
             anchor="w", pady=(6, 0))
+        self.start_win_var = tk.BooleanVar(value=updater.startup_enabled())
+        ttk.Checkbutton(auto_box, style="Card.TCheckbutton",
+                        text="Start LagLock minimized in the tray when Windows signs in (no UAC prompt)",
+                        variable=self.start_win_var, command=self._toggle_startup).pack(anchor="w", pady=(6, 0))
+        self.hotkeys_var = tk.BooleanVar(value=self.cfg["hotkeys"])
+        ttk.Checkbutton(auto_box, style="Card.TCheckbutton",
+                        text="Global hotkeys: Ctrl+Alt+Shift+G (toggle gaming mode) · Ctrl+Alt+Shift+B (toggle Boost)",
+                        variable=self.hotkeys_var, command=self._toggle_hotkeys).pack(anchor="w", pady=(6, 0))
 
         upd_card, upd_box = _make_card(tab, title="Updates", padding=14)
         upd_card.pack(fill="x", pady=(12, 0))
@@ -2513,6 +2690,26 @@ class LagLockApp:
         ttk.Button(row, text="Open Windows Firewall rules",
                    command=lambda: subprocess.Popen(["mmc", "wf.msc"], shell=True)).pack(side="left")
         return sf
+
+    def _toggle_startup(self):
+        want = bool(self.start_win_var.get())
+        if not self._need_admin():
+            self.start_win_var.set(not want)
+            return
+        try:
+            updater.set_startup(want)
+            self.set_status("LagLock will start in the tray with Windows." if want else "Windows startup disabled.")
+        except updater.UpdateError as exc:
+            self.start_win_var.set(not want)
+            messagebox.showerror(APP_NAME, str(exc), parent=self.root)
+
+    def _toggle_hotkeys(self):
+        on = bool(self.hotkeys_var.get())
+        self.cfg["hotkeys"] = on
+        self.cfg.save()
+        if self.tray:
+            self.tray.set_hotkeys(on)
+        self.set_status("Global hotkeys enabled." if on else "Global hotkeys disabled.")
 
     def _set_flag(self, key, var):
         self.cfg[key] = bool(var.get())
@@ -2624,10 +2821,10 @@ class LagLockApp:
 
     # ------------------------------------------------- install / update
 
-    def _startup_install_and_update(self):
+    def _startup_install_and_update(self, prompt_install=True):
         updater.clean_leftovers()
         updater.refresh_registration()
-        if updater.FROZEN and not updater.is_installed() and not updater.is_winget_managed() \
+        if prompt_install and updater.FROZEN and not updater.is_installed() and not updater.is_winget_managed() \
                 and not self.cfg["install_asked"]:
             self.cfg["install_asked"] = True
             self.cfg.save()
@@ -2780,7 +2977,9 @@ class LagLockApp:
         """Every 2 s: refresh the app list and live speeds."""
         self._rates = self.shaper.rates()
 
-        def done(found):
+        def done(res):
+            found, conns = res
+            self.net_conns = conns
             self.net_apps.update(found)
             # drop apps that stopped using the network, unless picked by hand or configured
             for path in list(self.net_apps):
@@ -2796,6 +2995,8 @@ class LagLockApp:
         if self._ticks % 2 == 1:  # every 4 s: tunnel and stream status
             self._refresh_tunnel_state()
             self._refresh_stream_state()
+            if hasattr(self, "live_ping_var") and self.live_ping_var.get():
+                self._run_ping_sample(count=3)
         else:                     # every 4 s: did a game start or close?
             self._watch_games()
         self.root.after(2000, self._tick)
@@ -2832,7 +3033,8 @@ class LagLockApp:
     def _start_tray(self):
         if not tray.available():
             return
-        icon = tray.TrayIcon(asset("laglock.ico"), APP_NAME, self._tray_menu, self._tray_action)
+        icon = tray.TrayIcon(asset("laglock.ico"), APP_NAME, self._tray_menu, self._tray_action,
+                             hotkeys_enabled=self.cfg["hotkeys"])
         if icon.start():
             self.tray = icon
 
@@ -2871,6 +3073,31 @@ class LagLockApp:
             self.cfg.save()
             if hasattr(self, "auto_game_var"):
                 self.auto_game_var.set(self.cfg["auto_game"])
+        elif key == "hotkey_gaming":
+            if not self.admin:
+                self._notify(APP_NAME, "Administrator rights are needed to toggle gaming mode.")
+                return
+            if self.cfg["gaming"]["active"]:
+                self.stop_gaming(then=lambda: self._notify(APP_NAME, "Back to normal."))
+            else:
+                game = self.selected_game() or games.running_game(self._game_candidates())
+                if not game:
+                    self._notify(APP_NAME, "No game selected or running.")
+                    return
+                mode = self.cfg["game_profiles"].get(game["name"], {}).get("mode") or self.cfg["last_mode"] or "focus"
+                if mode not in MODE_LABELS:
+                    mode = "focus"
+                self._suppressed = None
+                self._start_gaming_for(game, mode, then=lambda: self._notify(
+                    f"{game['name']}", f"{MODE_LABELS[mode].split(' (')[0]} on."))
+        elif key == "hotkey_boost":
+            if not self.admin:
+                self._notify(APP_NAME, "Administrator rights are needed to toggle Boost.")
+                return
+            if self.cfg["boost"]["active"]:
+                self.stop_boost(quiet=True, then=lambda: self._notify(APP_NAME, "Boost off."))
+            else:
+                self.start_boost(quiet=True, then=lambda: self._notify(APP_NAME, "Boost on."))
         elif key == "quit":
             self.show_window()
             self.on_close(quit_app=True)
@@ -2929,7 +3156,7 @@ class LagLockApp:
         self.root.destroy()
 
 
-def run(admin):
+def run(admin, start_hidden=False):
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
@@ -2943,5 +3170,5 @@ def run(admin):
         root.iconbitmap(default=asset("laglock.ico"))
     except tk.TclError:
         pass
-    LagLockApp(root, admin)
+    LagLockApp(root, admin, start_hidden=start_hidden)
     root.mainloop()

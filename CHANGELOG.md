@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.2 - 2026-12-14
+
+- **More stores & voice apps**: scans Xbox / PC Game Pass, Battle.net, EA App, Ubisoft Connect and GOG Galaxy; Squad mode now also allows TeamSpeak and Mumble alongside Discord
+- **Start with Windows & global hotkeys**: optional silent logon launch directly to the tray (`--tray`, no UAC prompt) plus `Ctrl+Alt+Shift+G` (gaming mode) and `Ctrl+Alt+Shift+B` (Boost)
+- **Bandwidth diagnostics & presets**: Apps tab shows active connection counts (`Conns`) and adds a one-click **⚡ Limit updaters & browsers** (512/256 KB/s) toggle; Game tunnel adds jitter readout and a **Live monitor** ping toggle
+- **Game-only split tunnelling**: populate `AllowedIPs` from AWS game-region ranges or active game connections while automatically excluding the tunnel server's own IP
+- **Stream setup checklist & refreshed visuals**: live 3-step setup checklist in the Stream tab and updated dark UI screenshots in `README.md`
+
 ## 1.9.1 - 2026-12-14
 
 - **WinGet compatibility**: detects when LagLock runs from a WinGet package folder so it does not prompt to self-install a second copy or overwrite itself outside WinGet, and adds automatic WinGet manifest updates on release tags

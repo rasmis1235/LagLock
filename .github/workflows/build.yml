@@ -61,3 +61,7 @@ jobs:
           $url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/LagLock.exe"
           $rel = "https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}"
           wingetcreate update RasmiRanjanSahoo.LagLock --submit --no-open --version $ver --urls $url --release-notes-url $rel --token $env:WINGET_TOKEN
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::WinGet manifest update skipped (initial PR may still be pending merge)."
+            exit 0
+          }

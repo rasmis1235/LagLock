@@ -47,6 +47,7 @@ LAUNCHER_DIRS = {
     "EA": [os.path.join(PF, "Electronic Arts", "EA Desktop")],
     "Ubisoft": [os.path.join(PF86, "Ubisoft", "Ubisoft Game Launcher")],
     "Battle.net": [os.path.join(PF86, "Battle.net")],
+    "GOG": [os.path.join(PF86, "GOG Galaxy"), os.path.join(PF, "GOG Galaxy")],
 }
 
 # Games that need a second launcher even when bought on Steam.
@@ -59,6 +60,15 @@ TITLE_EXTRA_LAUNCHERS = {
 
 DISCORD_DIRS = [os.path.join(LOCAL, d) for d in ("Discord", "DiscordPTB", "DiscordCanary")]
 DISCORD_PROCS = {"discord.exe", "discordptb.exe", "discordcanary.exe", "update.exe"}
+
+VOICE_DIRS = [
+    os.path.join(PF, "TeamSpeak 3 Client"),
+    os.path.join(PF86, "TeamSpeak 3 Client"),
+    os.path.join(LOCAL, "Programs", "TeamSpeak"),
+    os.path.join(PF, "Mumble"),
+    os.path.join(PF86, "Mumble"),
+]
+VOICE_PROCS = {"ts3client_win64.exe", "ts3client_win32.exe", "teamspeak.exe", "mumble.exe"}
 
 BROWSER_DIRS = [
     os.path.join(PF, "Google", "Chrome", "Application"),
@@ -182,6 +192,116 @@ def scan_riot():
     return games
 
 
+def _reg_subkeys(hives, subkey):
+    """Yield (subkey_name, open_key) for every readable registry subkey."""
+    if not winreg:
+        return
+    for hive in hives:
+        try:
+            with winreg.OpenKey(hive, subkey) as root:
+                count = winreg.QueryInfoKey(root)[0]
+                for i in range(count):
+                    try:
+                        name = winreg.EnumKey(root, i)
+                        with winreg.OpenKey(root, name) as k:
+                            yield name, k
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+
+def _reg_str(key, *names):
+    for n in names:
+        try:
+            val, _ = winreg.QueryValueEx(key, n)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        except OSError:
+            pass
+    return ""
+
+
+def scan_xbox(drives=None):
+    """Xbox / PC Game Pass games installed under X:\\XboxGames."""
+    games = []
+    for drive in (_drives() if drives is None else drives):
+        base = os.path.join(drive, "XboxGames")
+        if not os.path.isdir(base):
+            continue
+        for entry in sorted(os.listdir(base)):
+            folder = os.path.join(base, entry)
+            if os.path.isdir(folder) and not entry.startswith(".") and entry.lower() != "gamesave":
+                games.append({"name": entry, "source": "Xbox", "folders": [folder], "launchers": []})
+    return games
+
+
+def scan_ubisoft():
+    """Ubisoft Connect games from the Windows registry."""
+    games = []
+    for _, k in _reg_subkeys(
+        (winreg.HKEY_LOCAL_MACHINE,) if winreg else (),
+        r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs",
+    ):
+        folder = os.path.normpath(_reg_str(k, "InstallDir").rstrip("/\\"))
+        if folder and os.path.isdir(folder):
+            name = os.path.basename(folder) or folder
+            if "ubisoft game launcher" not in name.lower():
+                games.append({"name": name, "source": "Ubisoft", "folders": [folder],
+                              "launchers": LAUNCHER_DIRS["Ubisoft"]})
+    return games
+
+
+def scan_gog():
+    """GOG Galaxy games from the Windows registry."""
+    games = []
+    for sub in (r"SOFTWARE\WOW6432Node\GOG.com\Games", r"SOFTWARE\GOG.com\Games"):
+        for _, k in _reg_subkeys((winreg.HKEY_LOCAL_MACHINE,) if winreg else (), sub):
+            folder = os.path.normpath(_reg_str(k, "path", "PATH").rstrip("/\\"))
+            name = _reg_str(k, "gameName", "GAMENAME") or os.path.basename(folder)
+            if name and folder and os.path.isdir(folder):
+                games.append({"name": name, "source": "GOG", "folders": [folder],
+                              "launchers": LAUNCHER_DIRS["GOG"]})
+    return games
+
+
+def scan_ea(drives=None):
+    """EA App games from the registry and X:\\EA Games folders."""
+    games = []
+    for sub in (r"SOFTWARE\EA Games", r"SOFTWARE\WOW6432Node\EA Games"):
+        for key_name, k in _reg_subkeys((winreg.HKEY_LOCAL_MACHINE,) if winreg else (), sub):
+            folder = os.path.normpath(_reg_str(k, "Install Dir").rstrip("/\\"))
+            name = _reg_str(k, "DisplayName") or key_name
+            if name and folder and os.path.isdir(folder):
+                games.append({"name": name, "source": "EA", "folders": [folder],
+                              "launchers": LAUNCHER_DIRS["EA"]})
+    for drive in (_drives() if drives is None else drives):
+        base = os.path.join(drive, "EA Games")
+        if not os.path.isdir(base):
+            continue
+        for entry in sorted(os.listdir(base)):
+            folder = os.path.join(base, entry)
+            if os.path.isdir(folder):
+                games.append({"name": entry, "source": "EA", "folders": [folder],
+                              "launchers": LAUNCHER_DIRS["EA"]})
+    return games
+
+
+def scan_battlenet():
+    """Battle.net games from Windows Uninstall entries."""
+    games = []
+    for sub in (r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"):
+        for _, k in _reg_subkeys((winreg.HKEY_LOCAL_MACHINE,) if winreg else (), sub):
+            pub = _reg_str(k, "Publisher").lower()
+            name = _reg_str(k, "DisplayName")
+            folder = os.path.normpath(_reg_str(k, "InstallLocation").rstrip("/\\"))
+            if "blizzard" in pub and name and "battle.net" not in name.lower() and folder and os.path.isdir(folder):
+                games.append({"name": name, "source": "Battle.net", "folders": [folder],
+                              "launchers": LAUNCHER_DIRS["Battle.net"]})
+    return games
+
+
 def scan_game_folders():
     """Plain X:\\Games\\<name> folders (non-store games)."""
     games = []
@@ -198,7 +318,8 @@ def scan_game_folders():
 
 def scan_all(custom=(), hidden=()):
     games = []
-    for scan in (scan_steam, scan_epic, scan_riot, scan_game_folders):
+    for scan in (scan_steam, scan_epic, scan_riot, scan_xbox, scan_ubisoft, scan_gog, scan_ea, scan_battlenet,
+                 scan_game_folders):
         try:
             games.extend(scan())
         except Exception:  # one broken store must not hide the others
@@ -254,6 +375,14 @@ def discord_paths():
     running = _running_paths(DISCORD_PROCS - {"update.exe"})
     for exe in running:  # Discord installed somewhere unusual: allow its whole folder
         paths += collect_exes([os.path.dirname(os.path.dirname(exe))])
+    return paths
+
+
+def voice_paths(extra_dirs=()):
+    """Discord plus TeamSpeak / Mumble voice apps allowed in Squad mode."""
+    paths = discord_paths() + collect_exes(list(VOICE_DIRS) + list(extra_dirs))
+    for exe in _running_paths(VOICE_PROCS):
+        paths += collect_exes([os.path.dirname(exe)])
     return paths
 
 
@@ -427,7 +556,7 @@ def allowed_for(game, mode, always_allow=()):
     folders = list(game["folders"]) + list(game.get("launchers", [])) + ANTICHEAT_DIRS
     paths = collect_exes(folders)
     if mode == "squad":
-        paths += discord_paths() + browser_paths()
+        paths += voice_paths() + browser_paths()
     paths += always_allow_paths(always_allow)
     unique, seen = [], set()
     for p in paths:

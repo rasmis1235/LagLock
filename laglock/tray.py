@@ -21,10 +21,21 @@ WM_CLOSE = 0x0010
 WM_NULL = 0x0000
 WM_APP = 0x8000
 WM_TRAY = WM_APP + 1
+WM_SET_HOTKEYS = WM_APP + 2
+WM_HOTKEY = 0x0312
 WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
 WM_CONTEXTMENU = 0x007B
+
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_NOREPEAT = 0x4000
+HOTKEYS = (
+    (1, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 0x47, "hotkey_gaming"),  # Ctrl+Alt+Shift+G
+    (2, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 0x42, "hotkey_boost"),   # Ctrl+Alt+Shift+B
+)
 
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
 NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 0x1, 0x2, 0x4, 0x10
@@ -98,6 +109,10 @@ def _setup_prototypes():
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.DestroyWindow.argtypes = [wintypes.HWND]
+    user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+    user32.RegisterHotKey.restype = wintypes.BOOL
+    user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.UnregisterHotKey.restype = wintypes.BOOL
     user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
     user32.RegisterWindowMessageW.restype = wintypes.UINT
     user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
@@ -117,17 +132,19 @@ class TrayIcon:
     """menu(): list of (label, key, enabled) or None for a separator.
     on_action(key): called with the key of the item picked; "open" for a left click."""
 
-    def __init__(self, icon_path, tooltip, menu, on_action):
+    def __init__(self, icon_path, tooltip, menu, on_action, hotkeys_enabled=False):
         self.icon_path = icon_path
         self.tooltip = tooltip
         self.menu = menu
         self.on_action = on_action
+        self.hotkeys_enabled = bool(hotkeys_enabled)
         self.hwnd = None
         self._ready = threading.Event()
         self._thread = None
         self._wndproc = None  # keep the callback alive
         self._hicon = None
         self._taskbar_created = 0
+        self._hotkey_map = {hid: key for hid, _, _, key in HOTKEYS}
 
     # ----------------------------------------------------------- public
 
@@ -148,6 +165,11 @@ class TrayIcon:
         if self.hwnd:
             nid = self._nid(NIF_TIP)
             shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
+
+    def set_hotkeys(self, enabled):
+        self.hotkeys_enabled = bool(enabled)
+        if self.hwnd:
+            user32.PostMessageW(self.hwnd, WM_SET_HOTKEYS, 1 if self.hotkeys_enabled else 0, 0)
 
     def notify(self, title, text):
         if not self.hwnd:
@@ -201,6 +223,18 @@ class TrayIcon:
         except Exception:
             pass
 
+    def _apply_hotkeys(self, on):
+        for hid, mods, vk, _ in HOTKEYS:
+            try:
+                user32.UnregisterHotKey(self.hwnd, hid)
+            except Exception:
+                pass
+            if on:
+                try:
+                    user32.RegisterHotKey(self.hwnd, hid, mods, vk)
+                except Exception:
+                    pass
+
     def _proc(self, hwnd, msg, wparam, lparam):
         if msg == WM_TRAY:
             event = lparam & 0xFFFF
@@ -209,6 +243,14 @@ class TrayIcon:
             elif event in (WM_RBUTTONUP, WM_CONTEXTMENU):
                 self._show_menu()
             return 0
+        if msg == WM_HOTKEY:
+            key = self._hotkey_map.get(int(wparam))
+            if key:
+                self._fire(key)
+            return 0
+        if msg == WM_SET_HOTKEYS:
+            self._apply_hotkeys(bool(wparam))
+            return 0
         if msg == self._taskbar_created and msg:  # Explorer restarted: add the icon again
             self._add()
             return 0
@@ -216,6 +258,7 @@ class TrayIcon:
             user32.DestroyWindow(hwnd)
             return 0
         if msg == WM_DESTROY:
+            self._apply_hotkeys(False)
             nid = self._nid(0)
             shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
             user32.PostQuitMessage(0)
@@ -244,6 +287,8 @@ class TrayIcon:
             if not self._hicon:
                 self._hicon = user32.LoadIconW(None, ctypes.c_void_p(IDI_APPLICATION))
             self._add()
+            if self.hotkeys_enabled:
+                self._apply_hotkeys(True)
         finally:
             self._ready.set()
         msg = wintypes.MSG()

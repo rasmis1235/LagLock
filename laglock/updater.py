@@ -263,3 +263,46 @@ def uninstall():
         # the exe is still running: a hidden cmd waits a few seconds, then removes the folder
         subprocess.Popen(f'cmd /c ping -n 4 127.0.0.1 >nul & rmdir /s /q "{INSTALL_DIR}"',
                          creationflags=CREATE_NO_WINDOW, cwd=os.environ.get("TEMP", "C:\\"))
+
+
+# ------------------------------------------------------- start with Windows
+
+STARTUP_TASK = "LagLock"
+
+
+def startup_command(exe=None, frozen=None):
+    """Command registered with Task Scheduler to start LagLock silently in the tray."""
+    is_frozen = FROZEN if frozen is None else frozen
+    if is_frozen:
+        target = exe or current_exe() or INSTALL_EXE
+        return f'"{target}" --tray'
+    py = exe or sys.executable
+    pyw = os.path.join(os.path.dirname(py), "pythonw.exe")
+    if os.path.isfile(pyw):
+        py = pyw
+    return f'"{py}" -m laglock --tray'
+
+
+def startup_enabled():
+    try:
+        rc = subprocess.run(["schtasks", "/Query", "/TN", STARTUP_TASK],
+                            capture_output=True, creationflags=CREATE_NO_WINDOW).returncode
+        return rc == 0
+    except OSError:
+        return False
+
+
+def set_startup(enabled, exe=None):
+    """Enable or disable starting LagLock minimized in the tray at Windows logon."""
+    if enabled:
+        cmd = startup_command(exe=exe)
+        r = subprocess.run(
+            ["schtasks", "/Create", "/TN", STARTUP_TASK, "/TR", cmd,
+             "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"],
+            capture_output=True, text=True, creationflags=CREATE_NO_WINDOW,
+        )
+        if r.returncode != 0:
+            raise UpdateError((r.stderr or r.stdout or "Could not create startup task.").strip())
+    else:
+        subprocess.run(["schtasks", "/Delete", "/TN", STARTUP_TASK, "/F"],
+                       capture_output=True, creationflags=CREATE_NO_WINDOW)
