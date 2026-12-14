@@ -2842,6 +2842,8 @@ class LagLockApp:
         row.pack(anchor="w", pady=(18, 0))
         ttk.Button(row, text="⭐ Star on GitHub", style="Accent.TButton",
                    command=lambda: webbrowser.open(REPO_URL)).pack(side="left")
+        ttk.Button(row, text="Community",
+                   command=lambda: webbrowser.open(REPO_URL + "/discussions")).pack(side="left", padx=(8, 0))
         ttk.Button(row, text="Report a problem",
                    command=lambda: webbrowser.open(REPO_URL + "/issues/new/choose")).pack(side="left", padx=8)
         ttk.Button(row, text="Check for updates", command=self.check_updates).pack(side="left")

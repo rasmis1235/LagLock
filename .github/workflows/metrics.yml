@@ -1,0 +1,49 @@
+name: Daily metrics snapshot
+
+on:
+  schedule:
+    - cron: "15 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore existing metrics branch
+        run: |
+          git fetch origin metrics:metrics || true
+          mkdir -p metrics_work
+          if git show-ref --verify --quiet refs/remotes/origin/metrics; then
+            git worktree add metrics_work origin/metrics
+          else
+            git worktree add --orphan -b metrics metrics_work
+          fi
+
+      - name: Collect daily GitHub metrics
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          METRICS_TOKEN: ${{ secrets.METRICS_TOKEN }}
+        run: python scripts/metrics.py --out metrics_work
+
+      - name: Save snapshot to metrics branch
+        run: |
+          cd metrics_work
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add history.json history.csv LATEST.md
+          if git diff --cached --quiet; then
+            echo "No metrics changes."
+          else
+            git commit -m "Update daily metrics snapshot"
+            git push origin HEAD:metrics
+          fi

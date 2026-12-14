@@ -633,3 +633,47 @@ class AppFlowTest(TempDirTest):
                 root.destroy()
             except tk.TclError:
                 pass
+
+
+class MetricsTest(TempDirTest):
+    def test_collect_snapshot_and_history(self):
+        import importlib.util
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location(
+            "laglock_metrics", Path(__file__).resolve().parents[1] / "scripts" / "metrics.py"
+        )
+        metrics = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(metrics)
+
+        def fake_fetch(path, _token=""):
+            if path == "repos/o/r":
+                return {"stargazers_count": 12, "forks_count": 3}
+            if path.endswith("/traffic/views"):
+                return {"count": 40, "uniques": 15}
+            if path.endswith("/traffic/clones"):
+                return {"count": 20, "uniques": 9}
+            raise AssertionError(path)
+
+        fake_releases = [
+            {"tag_name": "v2.0", "published_at": "2026-12-14T00:00:00Z", "draft": False,
+             "prerelease": False, "assets": [{"download_count": 18}]},
+            {"tag_name": "v1.0", "published_at": "2026-12-01T00:00:00Z", "draft": False,
+             "prerelease": False, "assets": [{"download_count": 32}]},
+        ]
+        snap, rows = metrics.collect_snapshot(
+            repo="o/r",
+            fetcher=fake_fetch,
+            releases_fetcher=lambda *_a: fake_releases,
+            traffic_token="tok",
+            today="2026-12-14",
+        )
+        self.assertEqual(snap["total_downloads"], 50)
+        self.assertEqual(snap["latest_tag"], "v2.0")
+        self.assertEqual(snap["latest_downloads"], 18)
+        self.assertEqual(snap["unique_views_14d"], 15)
+        out = Path(self.tmp) / "m"
+        hist = metrics.update_history(out / "history.json", out / "history.csv", snap)
+        self.assertEqual(len(hist), 1)
+        md = metrics.format_markdown("o/r", snap, rows, hist)
+        self.assertIn("Total Release Downloads | 50", md)
+

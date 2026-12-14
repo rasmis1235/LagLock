@@ -15,6 +15,7 @@
   <a href="https://github.com/rasmis1235/LagLock/actions"><img src="https://img.shields.io/github/actions/workflow/status/rasmis1235/LagLock/build.yml?label=build" alt="Build"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4" alt="Windows 10 and 11">
+  <a href="https://github.com/rasmis1235/LagLock/discussions"><img src="https://img.shields.io/github/discussions/rasmis1235/LagLock?color=7c3aed" alt="Discussions"></a>
   <a href="https://github.com/rasmis1235/LagLock/stargazers"><img src="https://img.shields.io/github/stars/rasmis1235/LagLock?style=social" alt="Stars"></a>
 </p>
 
@@ -24,6 +25,8 @@
   <a href="#how-to-use">How to use</a>
   ·
   <a href="#stream-mode">Stream setup</a>
+  ·
+  <a href="https://github.com/rasmis1235/LagLock/discussions">Community</a>
   ·
   <a href="https://github.com/rasmis1235/LagLock/issues/new/choose">Report a problem</a>
 </p>
@@ -222,9 +225,11 @@ Set-NetFirewallProfile -All -DefaultOutboundAction NotConfigured
 
 **Where are my settings?** `%APPDATA%\LagLock\config.json`.
 
-## Contributing
+## Community & Contributing
 
-Bug reports, game fixes and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Questions, game compatibility requests, setups, and feature ideas are welcome in [GitHub Discussions](https://github.com/rasmis1235/LagLock/discussions).
+
+Bug reports, game fixes, and pull requests are welcome too — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 If LagLock helped you, **give it a ⭐**. It helps other gamers find it.
 

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question (Q&A)
+    url: https://github.com/rasmis1235/LagLock/discussions/categories/q-a
+    about: Setup help for gaming modes, speed limits, WireGuard tunnels, or OBS Stream Guard
+  - name: Share an idea or game request
+    url: https://github.com/rasmis1235/LagLock/discussions/categories/ideas
+    about: Request support for a game/anti-cheat or discuss new features with the community
+  - name: General community chat
+    url: https://github.com/rasmis1235/LagLock/discussions
+    about: Show off setups, ping improvements, and chat with other LagLock users

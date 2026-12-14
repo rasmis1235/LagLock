@@ -1,6 +1,10 @@
 # Contributing to LagLock
 
-Thanks for helping! Bug reports, game fixes and pull requests are all welcome.
+Thanks for helping! Bug reports, game fixes, ideas, and pull requests are all welcome.
+
+## Questions, ideas & community
+
+For setup help, ping tips, feature ideas, or requesting support for a game/anti-cheat, head over to [GitHub Discussions](https://github.com/rasmis1235/LagLock/discussions).
 
 ## Reporting a bug
 
