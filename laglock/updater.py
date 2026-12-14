@@ -28,6 +28,7 @@ INSTALL_EXE = os.path.join(INSTALL_DIR, EXE_NAME)
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LagLock"
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 CREATE_NO_WINDOW = 0x08000000
+_WINGET_MARKER = os.path.normcase(os.sep + os.path.join("winget", "packages") + os.sep)
 
 
 class UpdateError(RuntimeError):
@@ -49,6 +50,12 @@ def current_exe():
 def is_installed():
     exe = current_exe()
     return bool(exe) and os.path.normcase(exe) == os.path.normcase(INSTALL_EXE)
+
+
+def is_winget_managed(exe=None):
+    """True when running from a WinGet package folder (WinGet owns install & updates)."""
+    exe = exe if exe is not None else current_exe()
+    return bool(exe) and _WINGET_MARKER in os.path.normcase(os.path.abspath(exe))
 
 
 # ------------------------------------------------------------------ updates

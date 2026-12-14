@@ -44,3 +44,20 @@ jobs:
         with:
           files: dist/LagLock.exe
           generate_release_notes: true
+
+      - name: Update WinGet manifest
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrEmpty($env:WINGET_TOKEN)) {
+            Write-Host "WINGET_TOKEN secret not configured; skipping WinGet PR."
+            exit 0
+          }
+          winget install Microsoft.WingetCreate --silent --accept-package-agreements --accept-source-agreements
+          $env:PATH = [System.Environment]::GetEnvironmentVariable("PATH", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("PATH", "User")
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          $url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/LagLock.exe"
+          $rel = "https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}"
+          wingetcreate update RasmiRanjanSahoo.LagLock --submit --no-open --version $ver --urls $url --release-notes-url $rel --token $env:WINGET_TOKEN

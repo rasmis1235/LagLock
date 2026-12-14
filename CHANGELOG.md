@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.1 - 2026-12-14
+
+- **WinGet compatibility**: detects when LagLock runs from a WinGet package folder so it does not prompt to self-install a second copy or overwrite itself outside WinGet, and adds automatic WinGet manifest updates on release tags
+
 ## 1.9.0 - 2026-12-14
 
 - **Dark UI redesign**: modern dark slate & purple theme with Windows dark title bars across the main window and all dialogs

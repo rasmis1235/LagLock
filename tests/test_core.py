@@ -236,6 +236,15 @@ class UpdaterTest(TempDirTest):
             self.assertEqual(f.read(), "old")
         self.assertFalse(os.path.exists(new))
 
+    def test_winget_managed(self):
+        self.assertTrue(updater.is_winget_managed(
+            r"C:\Users\u\AppData\Local\Microsoft\WinGet\Packages\RasmiRanjanSahoo.LagLock_8wekyb3d8bbwe\LagLock.exe"))
+        self.assertTrue(updater.is_winget_managed(
+            r"C:\Program Files\WinGet\Packages\RasmiRanjanSahoo.LagLock\LagLock.exe"))
+        self.assertFalse(updater.is_winget_managed(
+            r"C:\Users\u\AppData\Local\Programs\LagLock\LagLock.exe"))
+        self.assertFalse(updater.is_winget_managed(""))
+
 
 class BoostTest(unittest.TestCase):
     def test_catalog(self):

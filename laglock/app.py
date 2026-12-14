@@ -2607,7 +2607,9 @@ class LagLockApp:
         ttk.Button(row, text="Report a problem",
                    command=lambda: webbrowser.open(REPO_URL + "/issues/new/choose")).pack(side="left", padx=8)
         ttk.Button(row, text="Check for updates", command=self.check_updates).pack(side="left")
-        if updater.FROZEN and not updater.is_installed():
+        if updater.is_winget_managed():
+            ttk.Label(row, text="Managed by WinGet", style="CardMuted.TLabel").pack(side="left", padx=12)
+        elif updater.FROZEN and not updater.is_installed():
             ttk.Button(row, text="Install on this PC", command=self.install_app).pack(side="left", padx=8)
         elif updater.is_installed():
             ttk.Label(row, text=f"Installed in {updater.INSTALL_DIR}", style="CardMuted.TLabel").pack(
@@ -2625,7 +2627,8 @@ class LagLockApp:
     def _startup_install_and_update(self):
         updater.clean_leftovers()
         updater.refresh_registration()
-        if updater.FROZEN and not updater.is_installed() and not self.cfg["install_asked"]:
+        if updater.FROZEN and not updater.is_installed() and not updater.is_winget_managed() \
+                and not self.cfg["install_asked"]:
             self.cfg["install_asked"] = True
             self.cfg.save()
             if messagebox.askyesno(
@@ -2658,7 +2661,7 @@ class LagLockApp:
         """Look for a new version in the background and install it without asking."""
         if schedule:
             self._update_job = self.root.after(UPDATE_EVERY_MS, self._auto_update)
-        if not (updater.FROZEN and self.cfg["auto_update"]) or self._updated_to:
+        if not (updater.FROZEN and self.cfg["auto_update"]) or updater.is_winget_managed() or self._updated_to:
             return
 
         def work():
@@ -2702,6 +2705,16 @@ class LagLockApp:
             if not update:
                 self.set_status(f"You have the latest version ({__version__}).")
                 messagebox.showinfo(APP_NAME, f"You have the latest version ({__version__}).", parent=self.root)
+                return
+            if updater.is_winget_managed():
+                self.set_status(f"Update available: {update['version']} (run: winget upgrade RasmiRanjanSahoo.LagLock)")
+                if messagebox.askyesno(
+                        APP_NAME,
+                        f"Version {update['version']} is available (you have {__version__}).\n\n"
+                        "Since LagLock is managed by WinGet, update with:\n"
+                        "winget upgrade RasmiRanjanSahoo.LagLock\n\nOpen the release page?",
+                        parent=self.root):
+                    webbrowser.open(update["page"] or REPO_URL + "/releases")
                 return
             if not updater.FROZEN:
                 self.set_status(f"Update available: {update['version']}")
