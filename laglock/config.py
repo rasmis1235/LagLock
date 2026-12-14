@@ -23,6 +23,8 @@ DEFAULTS = {
     "auto_update": True,
     # already asked whether to install LagLock.exe on this PC
     "install_asked": False,
+    # already shown the one-time "Star on GitHub" prompt
+    "star_asked": False,
     # what Boost mode stops: {"services": [...], "apps": [...], "custom_apps": [...], "power": bool}
     "boost_choice": {},
     # what Boost mode changed, so it can be undone (also after a crash)

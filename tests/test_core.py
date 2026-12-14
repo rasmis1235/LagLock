@@ -614,6 +614,19 @@ class AppFlowTest(TempDirTest):
                 self.assertNotIn("other.exe", a.cfg["limits"])
                 a.throttle_background_apps()
                 self.assertNotIn("steam.exe", a.cfg["limits"])
+
+                # One-time Star prompt skips while gaming is active, then shows once
+                with mock.patch.object(app, "StarDialog") as dlg_cls:
+                    a.cfg["gaming"]["active"] = True
+                    a._maybe_ask_star()
+                    dlg_cls.assert_not_called()
+                    self.assertFalse(a.cfg["star_asked"])
+                    a.cfg["gaming"]["active"] = False
+                    a._maybe_ask_star()
+                    dlg_cls.assert_called_once()
+                    self.assertTrue(a.cfg["star_asked"])
+                    a._maybe_ask_star()
+                    self.assertEqual(dlg_cls.call_count, 1)
                 a._quit()
         finally:
             try:

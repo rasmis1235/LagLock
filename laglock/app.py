@@ -734,6 +734,46 @@ class TunnelDialog(tk.Toplevel):
         self.destroy()
 
 
+class StarDialog(tk.Toplevel):
+    """Polite one-time prompt inviting users to star LagLock on GitHub."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        _prepare_dialog(self, f"Support {APP_NAME}", parent=parent, resizable=(False, False))
+        outer = ttk.Frame(self, padding=18)
+        outer.pack(fill="both", expand=True)
+        card, body = _make_card(outer, padding=18)
+        card.pack(fill="both", expand=True)
+
+        top = ttk.Frame(body, style="Card.TFrame")
+        top.pack(fill="x")
+        try:
+            self._icon = tk.PhotoImage(file=asset("laglock-256.png")).subsample(5, 5)
+            tk.Label(top, image=self._icon, bg=SURFACE, bd=0).pack(side="left", padx=(0, 14))
+        except tk.TclError:
+            pass
+        txt = ttk.Frame(top, style="Card.TFrame")
+        txt.pack(side="left", fill="x", expand=True)
+        ttk.Label(txt, text=f"Enjoying {APP_NAME}?", style="CardTitle.TLabel").pack(anchor="w")
+        ttk.Label(
+            txt, style="CardMuted.TLabel", wraplength=320, justify="left",
+            text="LagLock is 100% free and open-source.\nIf it keeps your ping steady, a ⭐ on GitHub helps other "
+                 "gamers find it!",
+        ).pack(anchor="w", pady=(4, 0))
+
+        buttons = ttk.Frame(outer)
+        buttons.pack(fill="x", pady=(14, 0))
+        ttk.Button(buttons, text="Maybe later", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="⭐ Star on GitHub", style="Accent.TButton", command=self._star).pack(
+            side="right", padx=(0, 8))
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.grab_set()
+
+    def _star(self):
+        webbrowser.open(REPO_URL)
+        self.destroy()
+
+
 class LagLockApp:
     def __init__(self, root, admin, start_hidden=False):
         self.root = root
@@ -784,6 +824,7 @@ class LagLockApp:
         root.after(300, self._check_leftover_gaming)
         root.after(800, lambda: self._startup_install_and_update(prompt_install=not start_hidden))
         root.after(1200, self._start_stream_kit)
+        self._star_job = None if (start_hidden or self.cfg["star_asked"]) else root.after(25000, self._maybe_ask_star)
 
     # -------------------------------------------------------------- look
 
@@ -2821,6 +2862,14 @@ class LagLockApp:
 
     # ------------------------------------------------- install / update
 
+    def _maybe_ask_star(self):
+        self._star_job = None
+        if self.cfg["star_asked"] or self._hidden or self.cfg["gaming"]["active"]:
+            return
+        self.cfg["star_asked"] = True
+        self.cfg.save()
+        StarDialog(self.root)
+
     def _startup_install_and_update(self, prompt_install=True):
         updater.clean_leftovers()
         updater.refresh_registration()
@@ -3146,6 +3195,8 @@ class LagLockApp:
         self._quit()
 
     def _quit(self):
+        if self._star_job:
+            self.root.after_cancel(self._star_job)
         if self._update_job:
             self.root.after_cancel(self._update_job)
         if self.tray:
